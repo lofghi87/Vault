@@ -847,10 +847,6 @@ function App() {
     event.preventDefault();
     setError('');
     setMessage('');
-    if (vaultPassphrase.length < 12) {
-      setError('La frase di sicurezza deve contenere almeno 12 caratteri.');
-      return;
-    }
     setAuthBusy(true);
     try {
       const { data: signInData, error: signError } = await supabase.auth.signInWithPassword({
@@ -864,17 +860,8 @@ function App() {
         throw new Error('Accesso negato: questo account non è autorizzato a utilizzare Vault.');
       }
       setSession(signInData.session);
+      setVaultPassphrase('');
       await logActivity(signInData.user.id, 'login', null, getDeviceLabel());
-      try {
-        await unlockVaultWithPassphrase(vaultPassphrase, signInData.session);
-      } catch (unlockError) {
-        await supabase.auth.signOut({ scope: 'local' });
-        setSession(null);
-        setVaultKey(null);
-        setVaultPassphrase('');
-        if (unlockError?.name === 'OperationError') throw new Error('La frase di sicurezza non è corretta.');
-        throw new Error('Accesso autenticato, ma non riesco a verificare la frase di sicurezza. Controlla la connessione e riprova.');
-      }
     } catch (e) {
       setError(e.message || 'Non è stato possibile completare l’accesso.');
     } finally {
@@ -2369,8 +2356,6 @@ function App() {
             <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="La tua email" autoComplete="username" required /></div>
             <label>Password</label>
             <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="La tua password" autoComplete="current-password" required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
-            <label>Frase di sicurezza</label>
-            <div className="input-wrap"><ShieldCheck size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} placeholder="La frase segreta della cassaforte" minLength={12} autoComplete="off" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase di sicurezza">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
             <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>Accedi <ArrowUpRight size={17}/></>}</button>
           </form>
           <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>
@@ -2408,8 +2393,6 @@ function App() {
             <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="La tua email" autoComplete="username" required /></div>
             <label>Password</label>
             <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="La tua password" autoComplete="current-password" required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
-            <label>Frase di sicurezza</label>
-            <div className="input-wrap"><ShieldCheck size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} placeholder="La frase segreta della cassaforte" minLength={12} autoComplete="off" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase di sicurezza">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
             <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>Accedi <ArrowUpRight size={17}/></>}</button>
           </form>
           <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>
