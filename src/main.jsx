@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash2, LogOut, Eye, EyeOff, Copy, Check, X, Play, Clock3, HardDrive, LoaderCircle, KeyRound, Mail, ArrowUpRight, ArrowLeft, AlertCircle, Pencil, Maximize2, Download, UserRound, Activity, Smartphone, Settings, RefreshCw } from 'lucide-react';
 import './styles.css';
+import { createRecoveryBackup, restoreRecoveryBackup } from './recovery.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -556,6 +557,11 @@ function App() {
   const [metadataMigrationBusy, setMetadataMigrationBusy] = useState(false);
   const [metadataMigrationProgress, setMetadataMigrationProgress] = useState('');
   const [unlockBusy, setUnlockBusy] = useState(false);
+  const [recoveryUnlocked, setRecoveryUnlocked] = useState(false);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
+  const [recoveryBackup, setRecoveryBackup] = useState(null);
+  const recoveryFileInputRef = useRef(null);
   const [previewUrl, setPreviewUrl] = useState('');
   const [previewName, setPreviewName] = useState('');
   const [renameItem, setRenameItem] = useState(null);
@@ -908,8 +914,100 @@ function App() {
       }
     }
     setVaultKey(candidateKey);
+    setRecoveryUnlocked(false);
     setVaultPassphrase('');
     await logActivity(activeSession.user.id, 'vault_unlocked', null, 'Cassaforte sbloccata da questo dispositivo');
+  }
+
+  async function unlockVaultWithRecovery(event) {
+    event.preventDefault();
+    if (recoveryBusy) return;
+    setRecoveryBusy(true);
+    setError('');
+    try {
+      if (!session?.user?.id || session.user.id !== OWNER_USER_ID) throw new Error('Sessione non autorizzata.');
+      const file = recoveryFileInputRef.current?.files?.[0];
+      if (!file) throw new Error('Seleziona il file di recupero.');
+      const fileContent = await file.text();
+      const candidateKey = await restoreRecoveryBackup(fileContent, recoveryCodeInput, session.user.id);
+      let verified = false;
+      const entries = await b2ListAll(session);
+      const sample = entries.filter(item => item.name?.endsWith('.vlt'))
+        .sort((a, b) => (a.metadata?.size || 0) - (b.metadata?.size || 0))[0];
+      if (sample) {
+        const samplePath = sample.path || (session.user.id + '/' + sample.name);
+        const encryptedSample = await b2Download(session, samplePath);
+        await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
+        verified = true;
+      }
+      if (!verified) {
+        const accountsResult = await googleRequest(session, { action: 'accounts' });
+        for (const account of accountsResult.data || []) {
+          const listed = await googleRequest(session, { action: 'list', accountId: account.id });
+          const sample = (listed.data || []).find(file => file.name?.endsWith('.vlt'));
+          if (!sample) continue;
+          const encryptedSample = await googleDownload(session, account.id, sample.id, sample.size);
+          await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
+          verified = true;
+          break;
+        }
+      }
+      setVaultKey(candidateKey);
+      setRecoveryUnlocked(true);
+      setVaultPassphrase('');
+      setRecoveryCodeInput('');
+      if (recoveryFileInputRef.current) recoveryFileInputRef.current.value = '';
+      await logActivity(session.user.id, 'vault_unlocked', null, 'Cassaforte sbloccata con backup di recupero offline');
+      setMessage(verified ? 'Backup verificato: cassaforte sbloccata. Imposta una nuova frase segreta dalle impostazioni.' : 'Backup valido: cassaforte sbloccata. Non risultano video cifrati da verificare. Imposta una nuova frase segreta dalle impostazioni.');
+    } catch (recoveryError) {
+      setError(recoveryError?.message || 'Recupero non riuscito. Controlla file e codice.');
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
+  async function createLocalRecoveryBackup(key = vaultKey) {
+    if (!key || !session?.user?.id) throw new Error('Sblocca prima la cassaforte.');
+    const backup = await createRecoveryBackup(key, session.user.id);
+    setRecoveryBackup(backup);
+    return backup;
+  }
+
+  async function handleCreateRecoveryBackup() {
+    if (!vaultKey || recoveryBusy) return;
+    setRecoveryBusy(true);
+    setError('');
+    try {
+      await createLocalRecoveryBackup(vaultKey);
+      setMessage('Backup creato. Scarica il file e conserva separatamente il codice mostrato.');
+    } catch (backupError) {
+      setError('Creazione del backup non riuscita: ' + (backupError.message || 'errore sconosciuto'));
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }
+
+  function downloadRecoveryBackup() {
+    if (!recoveryBackup?.fileContent) return;
+    const blob = new Blob([recoveryBackup.fileContent], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = recoveryBackup.fileName || 'vault-recovery.json';
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function copyRecoveryCode() {
+    if (!recoveryBackup?.recoveryCode) return;
+    try {
+      await navigator.clipboard.writeText(recoveryBackup.recoveryCode);
+      setMessage('Codice di recupero copiato. Conservalo separatamente dal file.');
+    } catch {
+      setError('Copia non disponibile su questo browser. Seleziona e copia il codice manualmente.');
+    }
   }
 
   async function unlockVault(event) {
@@ -1011,11 +1109,13 @@ function App() {
   async function changeVaultPassphrase(event) {
     event.preventDefault();
     if (integrityChecking || trashActionId || !vaultKey || !session?.user?.id) return;
-    if (!currentVaultPassphrase) { setError('Inserisci la frase segreta attuale.'); return; }
-    const enteredOldKey = await deriveVaultKey(currentVaultPassphrase, session.user.id);
-    const [enteredOldRaw, activeRaw] = await Promise.all([crypto.subtle.exportKey('raw', enteredOldKey), crypto.subtle.exportKey('raw', vaultKey)]);
-    const enteredBytes = new Uint8Array(enteredOldRaw); const activeBytes = new Uint8Array(activeRaw);
-    if (enteredBytes.some((byte, index) => byte !== activeBytes[index])) { setError('La frase segreta attuale non è corretta.'); return; }
+    if (!recoveryUnlocked) {
+      if (!currentVaultPassphrase) { setError('Inserisci la frase segreta attuale.'); return; }
+      const enteredOldKey = await deriveVaultKey(currentVaultPassphrase, session.user.id);
+      const [enteredOldRaw, activeRaw] = await Promise.all([crypto.subtle.exportKey('raw', enteredOldKey), crypto.subtle.exportKey('raw', vaultKey)]);
+      const enteredBytes = new Uint8Array(enteredOldRaw); const activeBytes = new Uint8Array(activeRaw);
+      if (enteredBytes.some((byte, index) => byte !== activeBytes[index])) { setError('La frase segreta attuale non è corretta.'); return; }
+    }
     if (newVaultPassphrase.length < 12) { setError('La nuova frase deve contenere almeno 12 caratteri.'); return; }
     if (newVaultPassphrase !== newVaultPassphraseConfirm) { setError('Le due nuove frasi non coincidono.'); return; }
     if (newVaultPassphrase === currentVaultPassphrase) { setError('Scegli una frase diversa da quella attuale.'); return; }
@@ -1027,6 +1127,7 @@ function App() {
     const stagedItems = [];
     let replacementStarted = false;
     let pendingNewKey = null;
+    let pendingRecoveryBackup = null;
     try {
       setRotationProgress('Revoca dei link temporanei…');
       const { data: activeShares, error: activeSharesError } = await supabase
@@ -1093,6 +1194,9 @@ function App() {
       }
 
       if (!allItems.length) {
+        pendingRecoveryBackup = await createRecoveryBackup(newKey, session.user.id);
+        setRecoveryBackup(pendingRecoveryBackup);
+        setRecoveryUnlocked(false);
         setVaultKey(newKey);
         setCurrentVaultPassphrase('');
         setSettingsOpen(false);
@@ -1144,6 +1248,8 @@ function App() {
           }
         }
 
+        setRotationProgress('Backup di recupero della nuova chiave…');
+        pendingRecoveryBackup = await createRecoveryBackup(newKey, session.user.id);
         setRotationProgress('Tutti i nuovi video sono verificati. Sostituzione degli originali…');
         replacementStarted = true;
         const oldB2Paths = allItems.filter(item => item.provider === 'backblaze').map(item => item.path);
@@ -1159,11 +1265,13 @@ function App() {
           const oldGooglePaths = allItems.filter(item => item.provider === 'google' && item.accountId === account.id).map(item => metadataStoragePath(session.user.id, item.path));
           if (oldGooglePaths.length) await supabase.from('vault_video_meta').delete().eq('user_id', session.user.id).in('storage_path', oldGooglePaths);
         }
+        setRecoveryBackup(pendingRecoveryBackup);
+        setRecoveryUnlocked(false);
         setVaultKey(newKey);
         setSettingsOpen(false);
         await logActivity(session.user.id, 'vault_passphrase_changed', null, 'Frase segreta aggiornata: tutti i video cifrati su Backblaze e Google Drive sono stati verificati e ricifrati; link temporanei revocati');
         await loadSecurityData();
-        setMessage('Frase segreta aggiornata. Tutti i video sono stati ricifrati e verificati nei rispettivi spazi.');
+        setMessage('Frase segreta aggiornata. Video verificati e nuovo backup generato: apri Centro sicurezza per scaricare il file e conservare il nuovo codice.');
       }
       setCurrentVaultPassphrase('');
       setNewVaultPassphrase('');
@@ -1189,6 +1297,8 @@ function App() {
         // Tutte le nuove copie sono state verificate prima di iniziare a rimuovere gli originali.
         // Attivare la nuova chiave mantiene accessibile l'archivio anche se una vecchia copia non è stata eliminata.
         setVaultKey(pendingNewKey);
+        if (pendingRecoveryBackup) setRecoveryBackup(pendingRecoveryBackup);
+        setRecoveryUnlocked(false);
         setSettingsOpen(false);
         setNewVaultPassphrase('');
         setNewVaultPassphraseConfirm('');
@@ -1213,6 +1323,8 @@ function App() {
     }
     if (!window.confirm('Vuoi davvero uscire dal tuo account Vault?')) return;
     setVaultKey(null);
+    setRecoveryUnlocked(false);
+    setRecoveryCodeInput('');
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(''); setPreviewName('');
     await supabase.auth.signOut({ scope: 'local' });
@@ -2404,7 +2516,7 @@ function App() {
   );
 
   if (!vaultKey) return (
-    <main className="auth-page"><div className="auth-glow"/>{error && <div className="vault-toast error" role="alert"><AlertCircle size={17}/><span>{error}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setError('')}><X size={16}/></button></div>}{message && <div className="vault-toast success" role="status"><Check size={17}/><span>{message}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setMessage('')}><X size={16}/></button></div>}<div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><button className="text-btn" onClick={handleLogout}>Esci</button></div><section className="auth-layout" style={{display:'flex',justifyContent:'center'}}><div className="auth-card" style={{width:'min(100%,440px)'}}><div className="card-lock"><KeyRound size={22}/></div><h2>Sblocca la cifratura</h2><p className="card-sub">Inserisci la tua frase segreta Vault. Non viene inviata né salvata sui server. Usa la stessa frase su ogni dispositivo.</p><form onSubmit={unlockVault}><label>Frase segreta (almeno 12 caratteri)</label><div className="input-wrap"><KeyRound size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} autoComplete="off" minLength={12} required placeholder="La tua frase segreta"/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase segreta">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><button className="primary-btn auth-submit" disabled={unlockBusy}>{unlockBusy ? <LoaderCircle className="spin" size={18}/> : 'Sblocca Vault'}</button></form><div className="auth-foot"><ShieldCheck size={13}/> Se dimentichi la frase segreta, i video cifrati non si possono recuperare.</div></div></section></main>
+    <main className="auth-page"><div className="auth-glow"/>{error && <div className="vault-toast error" role="alert"><AlertCircle size={17}/><span>{error}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setError('')}><X size={16}/></button></div>}{message && <div className="vault-toast success" role="status"><Check size={17}/><span>{message}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setMessage('')}><X size={16}/></button></div>}<div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><button className="text-btn" onClick={handleLogout}>Esci</button></div><section className="auth-layout" style={{display:'flex',justifyContent:'center'}}><div className="auth-card" style={{width:'min(100%,440px)'}}><div className="card-lock"><KeyRound size={22}/></div><h2>Sblocca la cifratura</h2><p className="card-sub">Inserisci la tua frase segreta Vault. Non viene inviata né salvata sui server. Usa la stessa frase su ogni dispositivo.</p><form onSubmit={unlockVault}><label>Frase segreta (almeno 12 caratteri)</label><div className="input-wrap"><KeyRound size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} autoComplete="off" minLength={12} required placeholder="La tua frase segreta"/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase segreta">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><button className="primary-btn auth-submit" disabled={unlockBusy}>{unlockBusy ? <LoaderCircle className="spin" size={18}/> : 'Sblocca Vault'}</button></form><div className="account-divider"/><h3>Recupera con backup offline</h3><p className="card-sub">Se hai dimenticato la frase segreta, seleziona il file JSON di recupero e inserisci il codice separato. Il file da solo non basta.</p><form onSubmit={unlockVaultWithRecovery}><label>File di recupero</label><input ref={recoveryFileInputRef} type="file" accept="application/json,.json" required/><label>Codice di recupero</label><input value={recoveryCodeInput} onChange={e => setRecoveryCodeInput(e.target.value)} autoComplete="off" required placeholder="Incolla il codice di recupero"/><button className="secondary-share-btn" disabled={recoveryBusy}>{recoveryBusy ? <LoaderCircle className="spin" size={17}/> : 'Recupera accesso'}</button></form><div className="auth-foot"><ShieldCheck size={13}/> Conserva il file e il codice in due luoghi separati. Senza entrambi, il recupero non è possibile.</div></div></section></main>
   );
 
   return (
@@ -2667,7 +2779,7 @@ function App() {
       </section>
       </div></div>}
       {accountOpen && <div className="modal-backdrop" onClick={() => {if (!accountBusy) {setAccountOpen(false);setSettingsHubOpen(true);}}}><div className="share-modal account-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" disabled={accountBusy} onClick={() => {setAccountOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><UserRound size={21}/></div><div className="section-kicker">IL TUO ACCOUNT</div><h2>Profilo e credenziali</h2><p>Gestisci i dati dell’account. La frase segreta Vault resta separata dalla password.</p><div className="account-field"><label>Email attuale</label><div className="account-current">{session.user.email}</div></div><label>Nome visualizzato</label><div className="input-wrap"><UserRound size={17}/><input value={accountName} onChange={e => setAccountName(e.target.value)} maxLength={60} placeholder="Nome profilo"/></div><button className="primary-btn copy-btn" type="button" disabled={accountBusy} onClick={saveAccountName}>{accountBusy ? <LoaderCircle className="spin" size={16}/> : <Check size={16}/>} Salva nome</button><div className="account-divider"/><label>Nuovo indirizzo email</label><div className="input-wrap"><Mail size={17}/><input type="email" value={accountEmail} onChange={e => setAccountEmail(e.target.value)} autoComplete="email" placeholder="nuova@email.com"/></div><button className="secondary-share-btn" type="button" disabled={accountBusy} onClick={requestAccountEmailChange}>Richiedi cambio email</button><p className="card-sub account-hint">Il cambio potrebbe richiedere la conferma tramite email.</p><div className="account-divider"/><label>Password attuale</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={currentAccountPassword} onChange={e => setCurrentAccountPassword(e.target.value)} autoComplete="current-password" placeholder="Password attuale"/></div><label>Nuova password</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={newAccountPassword} onChange={e => setNewAccountPassword(e.target.value)} minLength={8} autoComplete="new-password" placeholder="Almeno 8 caratteri"/></div><label>Conferma nuova password</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={confirmAccountPassword} onChange={e => setConfirmAccountPassword(e.target.value)} minLength={8} autoComplete="new-password" placeholder="Ripeti la nuova password"/></div><button className="secondary-share-btn" type="button" disabled={accountBusy || !currentAccountPassword || newAccountPassword.length < 8 || !confirmAccountPassword} onClick={updateAccountPassword}>Aggiorna password</button>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}</div></div>}
-      {securityOpen && <div className="modal-backdrop" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><div className="share-modal security-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><ShieldCheck size={21}/></div><div className="section-kicker">CONTROLLO E PROTEZIONE</div><h2>Centro sicurezza</h2><p>Gestisci i link di condivisione e controlla le attività recenti del tuo account.</p><button className="secondary-share-btn" type="button" onClick={enableBrowserNotifications} disabled={notificationsEnabled}>{notificationsEnabled ? <><Check size={16}/> Notifiche locali attive</> : 'Attiva notifiche su questo dispositivo'}</button><p className="account-hint">Notifiche del browser solo mentre Vault è aperto; non sono avvisi push quando il sito è chiuso.</p><div className="security-device"><Smartphone size={18}/><div><b>Sessione corrente</b><span>{getDeviceLabel()}</span></div><span className="current-device-pill">ATTIVA</span></div><div className="security-section-head"><h3>Sessioni riconosciute</h3><span className="account-hint">Dagli accessi recenti</span></div><div className="security-list">{activity.filter(entry => entry.event_type === 'login').slice(0,5).map(entry => <div className="security-row" key={entry.id}><div className="security-row-main"><b>{entry.details || 'Accesso registrato'}</b><span>{new Date(entry.created_at).toLocaleString('it-IT')}</span></div></div>)}</div><p className="account-hint">Questa è la cronologia degli accessi registrati da Vault, non l’elenco live delle sessioni aperte.</p><button className="secondary-share-btn" type="button" onClick={signOutOtherSessions}>Disconnetti gli altri dispositivi</button><p className="account-hint">Supabase consente di revocare le altre sessioni, ma non fornisce a questa app l’elenco dettagliato dei dispositivi. I token di accesso già emessi possono restare validi fino alla scadenza.</p><div className="account-divider"/><div className="security-section-head"><h3>Avvisi</h3><span className="account-hint">{securityAlerts.length} da controllare</span></div>{securityAlerts.length ? <div className="security-list">{securityAlerts.map(share => { const expired = new Date(share.expires_at).getTime() <= Date.now(); return <div className="security-row" key={'alert-'+share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{expired ? 'Link scaduto: la copia sarà rimossa' : 'Link in scadenza entro 15 minuti'}</span></div><span className="current-device-pill">{expired ? 'SCADUTO' : 'IN SCADENZA'}</span></div>; })}</div> : <div className="security-empty">Nessun link in scadenza nei prossimi 15 minuti.</div>}<div className="account-divider"/><div className="security-section-head"><h3>Link condivisi</h3><button className="text-btn" type="button" onClick={loadSecurityData}>Aggiorna</button></div>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}{securityLoading ? <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/> Caricamento…</div> : shares.length === 0 ? <div className="security-empty">Non hai ancora creato link condivisi.</div> : <div className="security-list">{shares.map(share => { const expired = Boolean(share.expires_at && new Date(share.expires_at).getTime() <= Date.now()); const revoked = Boolean(share.revoked_at); const validity = share.expires_at ? 'scade ' + new Date(share.expires_at).toLocaleString('it-IT') : 'senza scadenza'; return <div className="security-row" key={share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{revoked ? (expired ? 'Scaduto e ripulito' : 'Revocato') : expired ? 'Scaduto' : 'Attivo'} · {validity}</span></div>{!revoked && <button className="revoke-btn" type="button" onClick={() => revokeShare(share)}>{expired ? 'Pulisci' : 'Revoca'}</button>}</div>; })}</div>}<div className="account-divider"/><div className="security-section-head"><h3>Attività recenti</h3><span className="account-hint">Ultime 40 azioni</span></div><p className="account-hint">Registro applicativo: annota le operazioni eseguite da Vault, ma non è un registro forense indipendente o non modificabile.</p>{activity.length === 0 ? <div className="security-empty">Le attività appariranno qui.</div> : <div className="security-list activity-list">{activity.map(entry => <div className="activity-row" key={entry.id}><div><b>{{login:'Accesso',video_uploaded:'Video caricato',video_opened:'Video aperto',video_renamed:'Video rinominato',video_deleted:(entry.details || '').includes('cestino') ? ((entry.details || '').includes('definitivamente') ? 'Video eliminato definitivamente' : 'Video spostato nel cestino') : 'Video eliminato',share_created:'Link creato',share_revoked:'Link revocato',password_changed:'Password aggiornata',email_change_requested:'Cambio email richiesto',other_sessions_signed_out:'Altre sessioni revocate',vault_unlocked:'Cassaforte sbloccata'}[entry.event_type] || 'Attività'}</b><span>{entry.item_name || entry.details || '—'}</span></div><time>{new Date(entry.created_at).toLocaleString('it-IT')}</time></div>)}</div>}</div></div>}
+      {securityOpen && <div className="modal-backdrop" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><div className="share-modal security-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><ShieldCheck size={21}/></div><div className="section-kicker">CONTROLLO E PROTEZIONE</div><h2>Centro sicurezza</h2><p>Gestisci i link di condivisione, il backup offline e controlla le attività recenti del tuo account.</p><div className="account-divider"/><div className="security-section-head"><h3>Backup di recupero offline</h3></div><p className="account-hint">Il backup contiene la chiave Vault cifrata. Il codice non viene salvato da Vault: conserva il file e il codice in luoghi separati. Ogni modifica della frase segreta genera un nuovo backup e rende obsoleto quello precedente.</p><button className="secondary-share-btn" type="button" onClick={handleCreateRecoveryBackup} disabled={!vaultKey || recoveryBusy}>{recoveryBusy ? <LoaderCircle className="spin" size={16}/> : <Download size={16}/>} Crea nuovo backup</button>{recoveryBackup && <div className="security-row" style={{display:'block',marginTop:12}}><div className="security-row-main"><b>Codice di recupero</b><span>Salvalo separatamente dal file JSON. Non condividerlo.</span></div><div className="share-link" style={{wordBreak:'break-all',marginTop:10}}>{recoveryBackup.recoveryCode}</div><div className="trash-row-actions" style={{marginTop:10}}><button className="secondary-share-btn" type="button" onClick={copyRecoveryCode}><Copy size={15}/> Copia codice</button><button className="primary-btn" type="button" onClick={downloadRecoveryBackup}><Download size={15}/> Scarica file JSON</button></div></div>}<div className="account-divider"/><button className="secondary-share-btn" type="button" onClick={enableBrowserNotifications} disabled={notificationsEnabled}>{notificationsEnabled ? <><Check size={16}/> Notifiche locali attive</> : 'Attiva notifiche su questo dispositivo'}</button><p className="account-hint">Notifiche del browser solo mentre Vault è aperto; non sono avvisi push quando il sito è chiuso.</p><div className="security-device"><Smartphone size={18}/><div><b>Sessione corrente</b><span>{getDeviceLabel()}</span></div><span className="current-device-pill">ATTIVA</span></div><div className="security-section-head"><h3>Sessioni riconosciute</h3><span className="account-hint">Dagli accessi recenti</span></div><div className="security-list">{activity.filter(entry => entry.event_type === 'login').slice(0,5).map(entry => <div className="security-row" key={entry.id}><div className="security-row-main"><b>{entry.details || 'Accesso registrato'}</b><span>{new Date(entry.created_at).toLocaleString('it-IT')}</span></div></div>)}</div><p className="account-hint">Questa è la cronologia degli accessi registrati da Vault, non l’elenco live delle sessioni aperte.</p><button className="secondary-share-btn" type="button" onClick={signOutOtherSessions}>Disconnetti gli altri dispositivi</button><p className="account-hint">Supabase consente di revocare le altre sessioni, ma non fornisce a questa app l’elenco dettagliato dei dispositivi. I token di accesso già emessi possono restare validi fino alla scadenza.</p><div className="account-divider"/><div className="security-section-head"><h3>Avvisi</h3><span className="account-hint">{securityAlerts.length} da controllare</span></div>{securityAlerts.length ? <div className="security-list">{securityAlerts.map(share => { const expired = new Date(share.expires_at).getTime() <= Date.now(); return <div className="security-row" key={'alert-'+share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{expired ? 'Link scaduto: la copia sarà rimossa' : 'Link in scadenza entro 15 minuti'}</span></div><span className="current-device-pill">{expired ? 'SCADUTO' : 'IN SCADENZA'}</span></div>; })}</div> : <div className="security-empty">Nessun link in scadenza nei prossimi 15 minuti.</div>}<div className="account-divider"/><div className="security-section-head"><h3>Link condivisi</h3><button className="text-btn" type="button" onClick={loadSecurityData}>Aggiorna</button></div>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}{securityLoading ? <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/> Caricamento…</div> : shares.length === 0 ? <div className="security-empty">Non hai ancora creato link condivisi.</div> : <div className="security-list">{shares.map(share => { const expired = Boolean(share.expires_at && new Date(share.expires_at).getTime() <= Date.now()); const revoked = Boolean(share.revoked_at); const validity = share.expires_at ? 'scade ' + new Date(share.expires_at).toLocaleString('it-IT') : 'senza scadenza'; return <div className="security-row" key={share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{revoked ? (expired ? 'Scaduto e ripulito' : 'Revocato') : expired ? 'Scaduto' : 'Attivo'} · {validity}</span></div>{!revoked && <button className="revoke-btn" type="button" onClick={() => revokeShare(share)}>{expired ? 'Pulisci' : 'Revoca'}</button>}</div>; })}</div>}<div className="account-divider"/><div className="security-section-head"><h3>Attività recenti</h3><span className="account-hint">Ultime 40 azioni</span></div><p className="account-hint">Registro applicativo: annota le operazioni eseguite da Vault, ma non è un registro forense indipendente o non modificabile.</p>{activity.length === 0 ? <div className="security-empty">Le attività appariranno qui.</div> : <div className="security-list activity-list">{activity.map(entry => <div className="activity-row" key={entry.id}><div><b>{{login:'Accesso',video_uploaded:'Video caricato',video_opened:'Video aperto',video_renamed:'Video rinominato',video_deleted:(entry.details || '').includes('cestino') ? ((entry.details || '').includes('definitivamente') ? 'Video eliminato definitivamente' : 'Video spostato nel cestino') : 'Video eliminato',share_created:'Link creato',share_revoked:'Link revocato',password_changed:'Password aggiornata',email_change_requested:'Cambio email richiesto',other_sessions_signed_out:'Altre sessioni revocate',vault_unlocked:'Cassaforte sbloccata'}[entry.event_type] || 'Attività'}</b><span>{entry.item_name || entry.details || '—'}</span></div><time>{new Date(entry.created_at).toLocaleString('it-IT')}</time></div>)}</div>}</div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => {if (!rotationBusy) {setSettingsOpen(false);setSettingsHubOpen(true);}}}><div className="share-modal settings-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" disabled={rotationBusy} onClick={() => {setSettingsOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><KeyRound size={21}/></div><div className="section-kicker">IMPOSTAZIONI DI SICUREZZA</div><h2>Modifica frase segreta</h2><p>Vault ricifrerà tutti i video con la nuova frase. Le frasi vengono elaborate solo sul dispositivo e non vengono inviate ai server.</p><div className="security-option" style={{marginBottom:20,padding:16,border:'1px solid var(--border)',borderRadius:14}}><div className="section-kicker">PRIVACY DEI FILE</div><h3 style={{margin:'6px 0'}}>Proteggi i nomi dei video esistenti</h3><p style={{margin:'0 0 12px'}}>Sostituisce i vecchi nomi visibili negli archivi con nomi casuali. I nomi originali restano disponibili in Vault, salvati in metadati cifrati.</p><button className="primary-btn" type="button" disabled={metadataMigrationBusy || rotationBusy || !vaultKey || !videos.length} onClick={protectExistingVideoNames}>{metadataMigrationBusy ? 'Protezione in corso…' : 'Proteggi i video esistenti'}</button>{metadataMigrationProgress && <p role="status" style={{margin:'10px 0 0'}}>{metadataMigrationProgress}</p>}</div><form onSubmit={changeVaultPassphrase}><label>Frase segreta attuale</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={currentVaultPassphrase} onChange={e => setCurrentVaultPassphrase(e.target.value)} autoComplete="current-password" required placeholder="Inserisci la frase attuale"/></div><label>Nuova frase segreta</label><div className="input-wrap"><KeyRound size={17}/><input type={showNewVaultPassphrase ? 'text' : 'password'} value={newVaultPassphrase} onChange={e => setNewVaultPassphrase(e.target.value)} minLength={12} autoComplete="new-password" required placeholder="Almeno 12 caratteri"/><button className="eye-btn" type="button" onClick={() => setShowNewVaultPassphrase(v => !v)} aria-label="Mostra nuova frase">{showNewVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><label>Conferma nuova frase</label><div className="input-wrap"><KeyRound size={17}/><input type={showNewVaultPassphraseConfirm ? 'text' : 'password'} value={newVaultPassphraseConfirm} onChange={e => setNewVaultPassphraseConfirm(e.target.value)} minLength={12} autoComplete="new-password" required placeholder="Ripeti la nuova frase"/><button className="eye-btn" type="button" onClick={() => setShowNewVaultPassphraseConfirm(v => !v)} aria-label="Mostra conferma nuova frase">{showNewVaultPassphraseConfirm ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><p className="card-sub settings-warning">Non chiudere la pagina durante la procedura. Gli originali vengono eliminati solo dopo la verifica di tutte le nuove copie.</p><button className="primary-btn copy-btn" disabled={rotationBusy}>{rotationBusy ? <><LoaderCircle className="spin" size={17}/> Aggiornamento in corso…</> : <><ShieldCheck size={17}/> Ricifra e aggiorna la frase</>}</button></form>{rotationProgress && <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/>{rotationProgress}</div>}</div></div>}
       {trashOpen && <div className="modal-backdrop" onClick={() => !trashActionId && setTrashOpen(false)}><div className="share-modal trash-modal" onClick={e => e.stopPropagation()}><button className="modal-close" disabled={Boolean(trashActionId)} onClick={() => setTrashOpen(false)}><X size={18}/></button><div className="modal-icon"><Trash2 size={21}/></div><div className="section-kicker">RECUPERO DEI CONTENUTI</div><h2>Cestino</h2><p>I video qui restano nel provider cloud e continuano a occupare spazio. Non vengono eliminati automaticamente: puoi ripristinarli oppure eliminarli definitivamente quando decidi tu.</p>{trashedVideos.length === 0 ? <div className="security-empty">Il cestino è vuoto.</div> : <><div className="trash-bulk-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={restoreAllTrashedVideos}>{trashActionId === 'bulk-restore' ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Recupera tutto</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={emptyTrash}>{trashActionId === 'bulk-empty' ? <LoaderCircle className="spin" size={14}/> : <Trash2 size={14}/>} Svuota cestino</button></div>{trashBulkProgress && <div className="incoming-share-status"><LoaderCircle className="spin" size={16}/>{trashBulkProgress}</div>}<div className="trash-list">{trashedVideos.map(item => <div className="trash-row" key={item.id}><div className="trash-row-copy"><b>{item.displayName || getDisplayName(item.name)}</b><span>{item.providerLabel} · {formatSize(item.size)} · nel cestino dal {new Date(item.trashedAt).toLocaleDateString('it-IT')}</span></div><div className="trash-row-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => restoreVideo(item)}>{trashActionId === item.id ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Ripristina</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => permanentlyDeleteVideo(item)}><Trash2 size={14}/> Elimina</button></div></div>)}</div></>}</div></div>}
       {previewUrl && <div className="modal-backdrop" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><div className="share-modal video-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><X size={18}/></button><div className="section-kicker">DECIFRATO SOLO IN MEMORIA</div><h2>{previewName}</h2><div className="video-player-wrap"><video ref={videoElementRef} src={previewUrl} controls autoPlay playsInline style={{width:'100%',maxHeight:'60vh',marginTop:16,background:'#000'}}/>{!isAppleVideoDevice() && <button className="fullscreen-btn" onClick={requestVideoFullscreen}><Maximize2 size={17}/> Schermo intero</button>}</div></div></div>}
