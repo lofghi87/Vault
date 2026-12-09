@@ -375,3 +375,28 @@ button,input{min-width:0}
 }
 
 .access-notice{margin:0 0 20px;padding:14px 15px;border:1px solid #5b482b;border-radius:11px;background:linear-gradient(145deg,#211b12,#14120f)}.access-notice strong{display:block;color:var(--gold2);font-size:10px;letter-spacing:.16em}.access-notice p{margin:8px 0 0;color:#b8b2a7;font-size:11px;line-height:1.65}.share-duration-label{display:block;margin:16px 0 8px;color:#c2c4c9;font-size:11px}.share-duration-select{width:100%;height:44px;padding:0 12px;border:1px solid #30343a;border-radius:10px;background:#0d0f12;color:#f4f4f5;font:inherit;font-size:12px;margin-bottom:12px}.share-duration-select:focus{outline:2px solid #9d7d49;outline-offset:1px}
+
+
+/* Schermata iniziale essenziale per l'accesso del proprietario. */
+.owner-login-layout {
+  grid-template-columns: minmax(0, 420px);
+  justify-content: center;
+  gap: 0;
+  max-width: 100%;
+  padding: 48px 0;
+}
+.owner-login-layout .auth-card {
+  width: 100%;
+}
+.owner-access-copy {
+  margin: 0 0 24px;
+  line-height: 1.6;
+}
+@media (max-width: 600px) {
+  .owner-login-layout {
+    padding: 32px 0;
+  }
+  .owner-login-layout .auth-card {
+    padding: 26px 22px;
+  }
+}
