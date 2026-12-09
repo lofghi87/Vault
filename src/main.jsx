@@ -8,7 +8,7 @@ const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 const supabase = createClient(supabaseUrl, supabaseKey);
 const BUCKET = 'vault-videos';
-const SHARE_SECONDS = 60 * 60;
+const OWNER_USER_ID = '14aba9cc-9f20-4a36-a3b0-c71fec78e0a0';
 async function b2Request(session, payload) {
   if (!session?.access_token) throw new Error('Sessione non valida: accedi di nuovo.');
   const response = await fetch('/api/storage', { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
@@ -40,7 +40,6 @@ async function b2DeleteShareCopies(session, paths) {
 }
 async function b2Move(session,from,to){ await b2Request(session,{action:'move',from,to}); }
 async function b2Copy(session,from,to){ await b2Request(session,{action:'copy',from,to}); }
-async function b2SignedUrl(session,path,seconds=3600){ const r=await b2Request(session,{action:'sign',path,seconds}); return r.url; }
 
 async function googleRequest(session, payload) {
   if (!session?.access_token) throw new Error('Sessione Vault non valida.');
@@ -494,19 +493,20 @@ function parseIncomingShare() {
     const raw = new URLSearchParams(window.location.hash.slice(1)).get('share');
     if (!raw) return null;
     const payload = JSON.parse(raw);
+    const hasToken = typeof payload.token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(payload.token);
+    if (!payload.key || !payload.name || !payload.mime || base64ToBytes(payload.key).length !== 32) return null;
+    if (hasToken) return { ...payload, isLegacy: false };
     const signedUrl = new URL(payload.url);
     const isSupabaseShare = signedUrl.origin === new URL(supabaseUrl).origin && signedUrl.pathname.includes('/storage/v1/object/sign/' + BUCKET + '/');
     const isBackblazeShare = signedUrl.hostname === 's3.eu-central-003.backblazeb2.com' && signedUrl.pathname.includes('/' + BUCKET + '/');
     if (!isSupabaseShare && !isBackblazeShare) return null;
-    if (!payload.key || !payload.name || !payload.mime || base64ToBytes(payload.key).length !== 32) return null;
-    return payload;
+    return { ...payload, isLegacy: true };
   } catch { return null; }
 }
 
 function App() {
   const [session, setSession] = useState(null);
   const [authReady, setAuthReady] = useState(false);
-  const [mode, setMode] = useState('login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -542,9 +542,7 @@ function App() {
   const [search, setSearch] = useState('');
   const [vaultKey, setVaultKey] = useState(null);
   const [vaultPassphrase, setVaultPassphrase] = useState('');
-  const [vaultPassphraseConfirm, setVaultPassphraseConfirm] = useState('');
   const [showVaultPassphrase, setShowVaultPassphrase] = useState(false);
-  const [showVaultPassphraseConfirm, setShowVaultPassphraseConfirm] = useState(false);
   const [showNewVaultPassphrase, setShowNewVaultPassphrase] = useState(false);
   const [showNewVaultPassphraseConfirm, setShowNewVaultPassphraseConfirm] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -565,6 +563,7 @@ function App() {
   const [renameBusy, setRenameBusy] = useState(false);
   const [openingVideoId, setOpeningVideoId] = useState(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const [shareDuration, setShareDuration] = useState('3600');
   const [copyFile, setCopyFile] = useState(null);
   const [incomingShare] = useState(() => parseIncomingShare());
   const [incomingShareLoading, setIncomingShareLoading] = useState(false);
@@ -635,14 +634,39 @@ function App() {
   }, []);
 
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => {
-      setSession(data.session);
-      setAuthReady(true);
+    let active = true;
+    supabase.auth.getSession().then(async ({ data }) => {
+      const nextSession = data.session;
+      if (nextSession && nextSession.user?.id !== OWNER_USER_ID) {
+        await supabase.auth.signOut({ scope: 'local' });
+        if (active) {
+          setSession(null);
+          setError('Accesso riservato al proprietario di Vault.');
+        }
+      } else if (active) {
+        setSession(nextSession);
+      }
+      if (active) setAuthReady(true);
+    }).catch(() => {
+      if (active) {
+        setSession(null);
+        setAuthReady(true);
+        setError('Non riesco a verificare la sessione. Accedi nuovamente.');
+      }
     });
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
-      setSession(nextSession);
+      if (nextSession && nextSession.user?.id !== OWNER_USER_ID) {
+        setSession(null);
+        setError('Accesso riservato al proprietario di Vault.');
+        window.setTimeout(() => supabase.auth.signOut({ scope: 'local' }).catch(() => {}), 0);
+      } else {
+        setSession(nextSession);
+      }
     });
-    return () => listener.subscription.unsubscribe();
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -653,9 +677,16 @@ function App() {
       setIncomingShareLoading(true);
       setIncomingShareError('');
       try {
-        const response = await fetch(incomingShare.url);
+        const response = incomingShare.token
+          ? await fetch('/api/storage', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'downloadShare', token: incomingShare.token }),
+              cache: 'no-store',
+            })
+          : await fetch(incomingShare.url, { cache: 'no-store' });
         if (!response.ok) {
-          if ([400, 401, 403, 404].includes(response.status)) throw new Error('Questo link è scaduto o il video non è più disponibile.');
+          if ([400, 401, 403, 404, 410].includes(response.status)) throw new Error('Questo link è scaduto, è stato revocato o il video non è più disponibile.');
           throw new Error('Non riesco a scaricare il video condiviso. Riprova tra poco.');
         }
         const encrypted = await response.blob();
@@ -816,25 +847,33 @@ function App() {
     event.preventDefault();
     setError('');
     setMessage('');
+    if (vaultPassphrase.length < 12) {
+      setError('La frase di sicurezza deve contenere almeno 12 caratteri.');
+      return;
+    }
     setAuthBusy(true);
     try {
-      if (mode === 'signup') {
-        if (vaultPassphrase.length < 12) throw new Error('La frase segreta deve contenere almeno 12 caratteri.');
-        if (vaultPassphrase !== vaultPassphraseConfirm) throw new Error('Le due frasi segrete non coincidono.');
-        const { data, error: signError } = await supabase.auth.signUp({ email: email.trim(), password });
-        if (signError) throw signError;
-        if (data.session && data.user?.id) {
-          setVaultKey(await deriveVaultKey(vaultPassphrase, data.user.id));
-          setVaultPassphrase(''); setVaultPassphraseConfirm('');
-          setMessage('Account creato e cassaforte inizializzata. Conserva la frase segreta: non è recuperabile.');
-        } else {
-          setVaultPassphraseConfirm('');
-          setMessage('Account creato. Conferma l’email, poi accedi e inserisci la stessa frase segreta: non viene conservata durante la conferma.');
-        }
-      } else {
-        const { data: signInData, error: signError } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-        if (signError) throw signError;
-        if (signInData.user?.id) await logActivity(signInData.user.id, 'login', null, getDeviceLabel());
+      const { data: signInData, error: signError } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
+      });
+      if (signError) throw signError;
+      if (!signInData.user?.id || signInData.user.id !== OWNER_USER_ID) {
+        await supabase.auth.signOut({ scope: 'local' });
+        setSession(null);
+        throw new Error('Accesso negato: questo account non è autorizzato a utilizzare Vault.');
+      }
+      setSession(signInData.session);
+      await logActivity(signInData.user.id, 'login', null, getDeviceLabel());
+      try {
+        await unlockVaultWithPassphrase(vaultPassphrase, signInData.session);
+      } catch (unlockError) {
+        await supabase.auth.signOut({ scope: 'local' });
+        setSession(null);
+        setVaultKey(null);
+        setVaultPassphrase('');
+        if (unlockError?.name === 'OperationError') throw new Error('La frase di sicurezza non è corretta.');
+        throw new Error('Accesso autenticato, ma non riesco a verificare la frase di sicurezza. Controlla la connessione e riprova.');
       }
     } catch (e) {
       setError(e.message || 'Non è stato possibile completare l’accesso.');
@@ -854,52 +893,49 @@ function App() {
     else setMessage('Se l’indirizzo è registrato, riceverai un’email per reimpostare la password.');
   }
 
+  async function unlockVaultWithPassphrase(passphrase, activeSession = session) {
+    if (passphrase.length < 12) throw new Error('La frase segreta deve contenere almeno 12 caratteri.');
+    if (!activeSession?.user?.id || activeSession.user.id !== OWNER_USER_ID) throw new Error('Sessione non autorizzata.');
+    const candidateKey = await deriveVaultKey(passphrase, activeSession.user.id);
+    const entries = await b2ListAll(activeSession);
+    const sample = entries.filter(item => item.name?.endsWith('.vlt'))
+      .sort((a, b) => (a.metadata?.size || 0) - (b.metadata?.size || 0))[0];
+    if (sample) {
+      const samplePath = sample.path || (activeSession.user.id + '/' + sample.name);
+      const encryptedSample = await b2Download(activeSession, samplePath);
+      await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
+    } else {
+      const accountsResult = await googleRequest(activeSession, { action: 'accounts' });
+      const accounts = accountsResult.data || [];
+      let googleSample = null;
+      for (const account of accounts) {
+        const listed = await googleRequest(activeSession, { action: 'list', accountId: account.id });
+        const candidates = (listed.data || []).filter(file => file.name?.endsWith('.vlt'))
+          .map(file => ({ ...file, accountId: account.id }))
+          .sort((a, b) => Number(a.size || 0) - Number(b.size || 0));
+        if (candidates.length && (!googleSample || Number(candidates[0].size || 0) < Number(googleSample.size || 0))) googleSample = candidates[0];
+      }
+      if (googleSample) {
+        const encryptedSample = await googleDownload(activeSession, googleSample.accountId, googleSample.id, googleSample.size);
+        await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(googleSample.name));
+      }
+    }
+    setVaultKey(candidateKey);
+    setVaultPassphrase('');
+    await logActivity(activeSession.user.id, 'vault_unlocked', null, 'Cassaforte sbloccata da questo dispositivo');
+  }
+
   async function unlockVault(event) {
     event.preventDefault();
-    if (vaultPassphrase.length < 12) { setError('Usa una frase segreta di almeno 12 caratteri.'); return; }
-    setUnlockBusy(true); setError('');
+    setUnlockBusy(true);
+    setError('');
     try {
-      const candidateKey = await deriveVaultKey(vaultPassphrase, session.user.id);
-      // Se esiste almeno un video cifrato, verifica la frase prima di sbloccare la libreria.
-      // Usa il file più piccolo per limitare il download necessario alla verifica.
-      const entries = await b2ListAll(session);
-      const sample = entries
-        .filter(item => item.name?.endsWith('.vlt'))
-        .sort((a, b) => (a.metadata?.size || 0) - (b.metadata?.size || 0))[0];
-      if (sample) {
-        const samplePath = sample.path || (session.user.id + '/' + sample.name);
-        const encryptedSample = await b2Download(session, samplePath);
-        await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
-      } else {
-        // Se l'archivio è solo su Google Drive, verifica la frase usando il file cifrato più piccolo.
-        const accountsResult = await googleRequest(session, { action: 'accounts' });
-        const accounts = accountsResult.data || [];
-        let googleSample = null;
-        for (const account of accounts) {
-          const listed = await googleRequest(session, { action: 'list', accountId: account.id });
-          const candidates = (listed.data || [])
-            .filter(file => file.name?.endsWith('.vlt'))
-            .map(file => ({ ...file, accountId: account.id }))
-            .sort((a, b) => Number(a.size || 0) - Number(b.size || 0));
-          if (candidates.length && (!googleSample || Number(candidates[0].size || 0) < Number(googleSample.size || 0))) {
-            googleSample = candidates[0];
-          }
-        }
-        if (googleSample) {
-          const encryptedSample = await googleDownload(session, googleSample.accountId, googleSample.id, googleSample.size);
-          await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(googleSample.name));
-        }
-      }
-      setVaultKey(candidateKey);
-      setVaultPassphrase('');
-      await logActivity(session.user.id, 'vault_unlocked', null, 'Cassaforte sbloccata da questo dispositivo');
+      await unlockVaultWithPassphrase(vaultPassphrase, session);
     } catch (unlockError) {
       setVaultPassphrase('');
-      if (unlockError?.name === 'OperationError') {
-        setError('Frase segreta errata. Inseriscila nuovamente per sbloccare Vault.');
-      } else {
-        setError('Non riesco a verificare la frase segreta. Controlla la connessione e riprova.');
-      }
+      setError(unlockError?.name === 'OperationError'
+        ? 'Frase segreta errata. Inseriscila nuovamente per sbloccare Vault.'
+        : (unlockError.message || 'Non riesco a verificare la frase segreta. Controlla la connessione e riprova.'));
     } finally {
       setUnlockBusy(false);
     }
@@ -1013,12 +1049,11 @@ function App() {
         .is('revoked_at', null);
       if (activeSharesError) throw new Error('Non riesco a controllare i link temporanei: ' + activeSharesError.message);
       if (activeShares?.length) {
-        await b2DeleteShareCopies(session, activeShares.map(share => share.storage_path));
-        const { error: markSharesError } = await supabase
-          .from('vault_shares')
-          .update({ revoked_at: new Date().toISOString() })
-          .in('id', activeShares.map(share => share.id));
-        if (markSharesError) console.warn('Copie dei link rimosse, ma alcuni record non sono stati aggiornati:', markSharesError.message);
+        const revokedAt = new Date().toISOString();
+        const { error: markSharesError } = await supabase.from('vault_shares').update({ revoked_at: revokedAt }).in('id', activeShares.map(share => share.id));
+        if (markSharesError) throw new Error('Non riesco a disabilitare i link prima di modificare la frase segreta: ' + markSharesError.message);
+        try { await b2DeleteShareCopies(session, activeShares.map(share => share.storage_path)); }
+        catch (cleanupError) { console.warn('Link disabilitati; pulizia delle copie da completare:', cleanupError.message); }
       }
 
       const newKey = await deriveVaultKey(newVaultPassphrase, session.user.id);
@@ -1634,57 +1669,53 @@ function App() {
     setCopied(false);
     setCopyFile(null);
     setShareBusy(false);
+    setShareDuration('3600');
   }
 
-  async function createTemporaryLink() {
+  async function createShareLink(expiresInSeconds = null) {
     if (integrityChecking || trashActionId || !shareItem || !session?.user?.id) return;
     setShareBusy(true);
     setError('');
     let sharePath = '';
     let shareRecordId = '';
     try {
-      // Ogni condivisione è ricifrata con una chiave AES-256 casuale e dedicata.
-      // Non esportare mai vaultKey nel link: quella chiave protegge l'intera cassaforte.
       const shareId = crypto.randomUUID();
       sharePath = session.user.id + '/_shares/' + shareId + '/video.vlt';
-
+      const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
+      const shareToken = bytesToBase64(tokenBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+      const tokenDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shareToken)));
+      const tokenHash = Array.from(tokenDigest, byte => byte.toString(16).padStart(2, '0')).join('');
       const sourceBlob = shareItem.provider === 'google'
         ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
         : await b2Download(session, shareItem.path);
-
       let plainVideo = sourceBlob;
       if (shareItem.encrypted) {
         if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
         plainVideo = await decryptVideo(sourceBlob, vaultKey, shareItem.mime || 'video/mp4');
       }
-
-      const shareKey = await crypto.subtle.generateKey(
-        { name: 'AES-GCM', length: 256 },
-        true,
-        ['encrypt', 'decrypt']
-      );
+      const shareKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
       const encryptedShareCopy = await encryptVideo(plainVideo, shareKey);
       await b2Upload(session, sharePath, encryptedShareCopy);
-
-      const expiresAt = new Date(Date.now() + SHARE_SECONDS * 1000).toISOString();
-      const signedUrl = await b2SignedUrl(session, sharePath, SHARE_SECONDS);
+      const expiresAt = expiresInSeconds ? new Date(Date.now() + expiresInSeconds * 1000).toISOString() : null;
       const { data: shareRecord, error: recordError } = await supabase.from('vault_shares').insert({
         user_id: session.user.id, original_path: shareItem.path, storage_path: sharePath,
-        file_name: 'Video cifrato', expires_at: expiresAt
+        file_name: 'Video cifrato', expires_at: expiresAt, token_hash: tokenHash,
       }).select('id').single();
       if (recordError) throw recordError;
       shareRecordId = shareRecord?.id || '';
-
       const rawShareKey = await crypto.subtle.exportKey('raw', shareKey);
       const payload = {
-        url: signedUrl,
+        token: shareToken,
         key: bytesToBase64(new Uint8Array(rawShareKey)),
         mime: shareItem.mime || 'video/mp4',
-        name: shareItem.displayName || getDisplayName(shareItem.name)
+        name: shareItem.displayName || getDisplayName(shareItem.name),
+        expiresAt,
       };
       const url = window.location.origin + window.location.pathname + '#share=' + encodeURIComponent(JSON.stringify(payload));
       setShareUrl(url);
-      await logActivity(session.user.id, 'share_created', null, 'Creato link temporaneo con copia separata revocabile');
+      await logActivity(session.user.id, 'share_created', null, expiresAt
+        ? 'Creato link temporaneo con chiave indipendente per un solo video'
+        : 'Creato link permanente con chiave indipendente per un solo video');
       await loadSecurityData();
       await loadVideos();
     } catch (e) {
@@ -1762,12 +1793,10 @@ function App() {
         .is('revoked_at', null);
       if (sharesError) throw new Error('Non riesco a verificare i link attivi: ' + sharesError.message);
       if (linkedShares?.length) {
-        await b2DeleteShareCopies(session, linkedShares.map(row => row.storage_path));
-        const { error: markSharesError } = await supabase
-          .from('vault_shares')
-          .update({ revoked_at: new Date().toISOString() })
-          .in('id', linkedShares.map(row => row.id));
-        if (markSharesError) throw new Error('Le copie dei link sono state rimosse, ma non riesco ad aggiornare il registro: ' + markSharesError.message);
+        const { error: markSharesError } = await supabase.from('vault_shares').update({ revoked_at: new Date().toISOString() }).in('id', linkedShares.map(row => row.id));
+        if (markSharesError) throw new Error('Non riesco a disabilitare i link collegati: ' + markSharesError.message);
+        try { await b2DeleteShareCopies(session, linkedShares.map(row => row.storage_path)); }
+        catch (cleanupError) { console.warn('Link disabilitati; pulizia delle copie da completare:', cleanupError.message); }
       }
       const trashedAt = new Date().toISOString();
       await updateEncryptedVideoMetadata(
@@ -1832,12 +1861,10 @@ function App() {
         .is('revoked_at', null);
       if (sharesError) throw new Error('Non riesco a verificare i link collegati: ' + sharesError.message);
       if (linkedShares?.length) {
-        await b2DeleteShareCopies(session, linkedShares.map(row => row.storage_path));
-        const { error: markSharesError } = await supabase
-          .from('vault_shares')
-          .update({ revoked_at: new Date().toISOString() })
-          .in('id', linkedShares.map(row => row.id));
-        if (markSharesError) throw new Error('Non riesco ad aggiornare il registro dei link: ' + markSharesError.message);
+        const { error: markSharesError } = await supabase.from('vault_shares').update({ revoked_at: new Date().toISOString() }).in('id', linkedShares.map(row => row.id));
+        if (markSharesError) throw new Error('Non riesco a disabilitare i link collegati: ' + markSharesError.message);
+        try { await b2DeleteShareCopies(session, linkedShares.map(row => row.storage_path)); }
+        catch (cleanupError) { console.warn('Link disabilitati; pulizia delle copie da completare:', cleanupError.message); }
       }
       if (item.provider === 'google') {
         await googleRequest(session, { action: 'delete', accountId: item.accountId, fileId: item.fileId });
@@ -2067,15 +2094,16 @@ function App() {
       setError('Non riesco a caricare il centro sicurezza: ' + (shareResult.error || activityResult.error).message);
     } else {
       let shareRows = shareResult.data || [];
-      const expiredPending = shareRows.filter(row => !row.revoked_at && new Date(row.expires_at).getTime() <= Date.now());
+      const expiredPending = shareRows.filter(row => !row.revoked_at && row.expires_at && new Date(row.expires_at).getTime() <= Date.now());
       if (expiredPending.length) {
-        let cleanupError = null;
-        try { await b2DeleteShareCopies(session, expiredPending.map(row => row.storage_path)); } catch (e) { cleanupError = e; }
-        if (!cleanupError) {
-          const { error: markError } = await supabase.from('vault_shares').update({ revoked_at: new Date().toISOString() }).in('id', expiredPending.map(row => row.id));
-          if (!markError) shareRows = shareRows.map(row => expiredPending.some(expired => expired.id === row.id) ? { ...row, revoked_at: new Date().toISOString() } : row);
+        const revokedAt = new Date().toISOString();
+        const { error: markError } = await supabase.from('vault_shares').update({ revoked_at: revokedAt }).in('id', expiredPending.map(row => row.id));
+        if (!markError) {
+          shareRows = shareRows.map(row => expiredPending.some(expired => expired.id === row.id) ? { ...row, revoked_at: revokedAt } : row);
+          try { await b2DeleteShareCopies(session, expiredPending.map(row => row.storage_path)); }
+          catch (cleanupError) { console.warn('Link scaduti disabilitati; pulizia della copia rinviata:', cleanupError.message); }
         } else {
-          console.warn('Pulizia automatica dei link scaduti non riuscita:', cleanupError.message);
+          console.warn('Non riesco a registrare la scadenza dei link:', markError.message);
         }
       }
       setShares(shareRows);
@@ -2085,14 +2113,18 @@ function App() {
   }
 
   async function revokeShare(share) {
-    if (!window.confirm('Revocare questo link? Vault rimuoverà la copia temporanea condivisa. Chi ha già scaricato il video o ne ha conservato una copia non può essere disconnesso da remoto.')) return;
+    if (!window.confirm('Revocare questo link? Il server negherà immediatamente nuovi accessi e Vault rimuoverà la copia condivisa. Le copie già scaricate non possono essere richiamate.')) return;
+    const { error: updateError } = await supabase.from('vault_shares').update({ revoked_at: new Date().toISOString() })
+      .eq('id', share.id).eq('user_id', session.user.id).is('revoked_at', null);
+    if (updateError) {
+      setError('Non riesco a disabilitare il link: ' + updateError.message);
+      return;
+    }
     try { await b2DeleteShareCopies(session, [share.storage_path]); }
-    catch (removeError) { setError('Non riesco a rimuovere la copia condivisa: ' + removeError.message); return; }
-    const { error: updateError } = await supabase.from('vault_shares').update({ revoked_at: new Date().toISOString() }).eq('id', share.id).eq('user_id', session.user.id);
-    if (updateError) setError('Copia condivisa rimossa, ma registro non aggiornato: ' + updateError.message);
-    await logActivity(session.user.id, 'share_revoked', null, 'Link temporaneo revocato e copia condivisa rimossa');
+    catch (removeError) { setError('Link disabilitato sul server, ma la pulizia della copia richiede un nuovo tentativo: ' + removeError.message); }
+    await logActivity(session.user.id, 'share_revoked', null, 'Link revocato e copia condivisa rimossa o in attesa di pulizia');
     await loadSecurityData();
-    setMessage('Link revocato: la copia temporanea è stata rimossa. Le copie già scaricate non possono essere richiamate.');
+    setMessage('Link revocato: il server nega ulteriori accessi. Le copie già scaricate non possono essere richiamate.');
   }
 
   async function saveAccountName() {
@@ -2163,7 +2195,7 @@ function App() {
   const visibleVideos = useMemo(() => activeVideos
     .filter(video => (video.displayName || video.name).toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)), [activeVideos, search]);
-  const securityAlerts = shares.filter(share => !share.revoked_at && new Date(share.expires_at).getTime() <= nowTick + 15 * 60 * 1000);
+  const securityAlerts = shares.filter(share => !share.revoked_at && share.expires_at && new Date(share.expires_at).getTime() <= nowTick + 15 * 60 * 1000);
   useEffect(() => {
     if (!notificationsEnabled || !('Notification' in window) || Notification.permission !== 'granted') return;
     securityAlerts.forEach(share => {
@@ -2201,7 +2233,7 @@ function App() {
   const unencryptedVideoCount = activeVideos.filter(item => !item.encrypted).length;
   const visibleStorageNameCount = activeVideos.filter(item => !isOpaqueVaultName(item.name)).length;
   const missingMetadataCount = activeVideos.filter(item => item.encrypted && !item.encryptedMetadata).length;
-  const activeLinkCount = shares.filter(share => !share.revoked_at && new Date(share.expires_at).getTime() > nowTick).length;
+  const activeLinkCount = shares.filter(share => !share.revoked_at && (!share.expires_at || new Date(share.expires_at).getTime() > nowTick)).length;
   const integrityMismatchCount = videos.filter(item => item.integrityLastStatus === 'mismatch').length;
   const integrityVerifiedCount = videos.filter(item => item.integrityLastStatus === 'verified').length;
   const integrityBaselineCount = videos.filter(item => item.integrityLastStatus === 'baseline').length;
@@ -2326,7 +2358,7 @@ function App() {
 
   if (incomingShare) return (
     <main className="auth-page incoming-share-page">
-      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><span className="top-note"><Clock3 size={14}/> LINK TEMPORANEO</span></div>
+      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><span className="top-note">{incomingShare.expiresAt || incomingShare.isLegacy ? <><Clock3 size={14}/> LINK TEMPORANEO</> : <><ShieldCheck size={14}/> LINK PERMANENTE</>}</span></div>
       <section className="auth-layout" style={{ display: 'flex', justifyContent: 'center' }}>
         <div className="auth-card incoming-share-card">
           <div className="card-lock"><ShieldCheck size={22}/></div>
@@ -2336,7 +2368,7 @@ function App() {
           {incomingShareError && <div className="notice error"><AlertCircle size={16}/>{incomingShareError}</div>}
           {incomingShareVideoUrl && <div className="recipient-video-wrap"><video src={incomingShareVideoUrl} controls playsInline style={{ width: '100%', maxHeight: '55vh', marginTop: 18, background: '#000', borderRadius: 10 }} /><div className="vault-watermark">VAULT · CONTENUTO RISERVATO</div></div>}
           {incomingShareVideoUrl && <div className="notice error capture-warning"><ShieldCheck size={16}/> Se questo video viene registrato, Vault lo verrà a sapere. Non registrare né redistribuire questo contenuto.</div>}
-          <p className="share-expiry-copy">Questo link temporaneo scade dopo 60 minuti.</p>
+          <p className="share-expiry-copy">{incomingShare.expiresAt ? 'Questo link scade il ' + new Date(incomingShare.expiresAt).toLocaleString('it-IT') + '.' : incomingShare.isLegacy ? 'Questo è un vecchio link temporaneo con scadenza gestita dal servizio di archiviazione.' : 'Questo link resta valido finché il proprietario non lo revoca.'}</p>
         </div>
       </section>
     </main>
@@ -2349,30 +2381,34 @@ function App() {
       <div className="auth-glow" />
       {error && <div className="vault-toast error" role="alert"><AlertCircle size={17}/><span>{error}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setError('')}><X size={16}/></button></div>}
       {message && <div className="vault-toast success" role="status"><Check size={17}/><span>{message}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setMessage('')}><X size={16}/></button></div>}
-      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><span className="top-note"><ShieldCheck size={14}/> Spazio privato</span></div>
+      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><span className="top-note"><ShieldCheck size={14}/> Proprietario</span></div>
       <section className="auth-layout">
         <div className="auth-copy">
           <div className="eyebrow"><span className="pulse-dot"/> LA TUA AREA RISERVATA</div>
           <h1>I tuoi ricordi.<br/><span>Al sicuro.</span></h1>
           <p>Una cassaforte digitale privata per conservare i tuoi video e condividerli solo quando lo decidi tu.</p>
-          <div className="trust-line"><ShieldCheck size={17}/><span>Archivio privato · Accesso protetto · Link temporanei</span></div>
+          <div className="trust-line"><ShieldCheck size={17}/><span>Archivio privato · Accesso protetto · Condivisioni controllate</span></div>
         </div>
         <div className="auth-card">
           <div className="card-lock"><LockKeyhole size={22}/></div>
-          <h2>{mode === 'login' ? 'Bentornato' : 'Crea la tua cassaforte'}</h2>
-          <p className="card-sub">{mode === 'login' ? 'Accedi al tuo spazio personale.' : 'Registra il tuo account personale.'}</p>
+          <div className="section-kicker">ACCESSO ESCLUSIVO</div>
+          <h2>Vault</h2>
+          <p className="card-sub">Cassaforte digitale personale</p>
+          <div className="access-notice">
+            <strong>ACCESSO RISERVATO</strong>
+            <p>Vault è un archivio digitale privato. L’accesso alla cassaforte è consentito esclusivamente al proprietario e alle persone espressamente autorizzate alla visualizzazione di singoli contenuti condivisi.</p>
+          </div>
           <form onSubmit={handleAuth}>
             <label>Email</label>
-            <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="nome@email.com" autoComplete="email" required /></div>
+            <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="La tua email" autoComplete="username" required /></div>
             <label>Password</label>
-            <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="Almeno 8 caratteri" minLength={8} autoComplete={mode === 'login' ? 'current-password' : 'new-password'} required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
-            {mode === 'signup' && <><label>Frase segreta di cifratura</label><div className="input-wrap"><KeyRound size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} placeholder="Almeno 12 caratteri" minLength={12} autoComplete="new-password" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase segreta">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><label>Conferma frase segreta</label><div className="input-wrap"><KeyRound size={17}/><input type={showVaultPassphraseConfirm ? 'text' : 'password'} value={vaultPassphraseConfirm} onChange={e => setVaultPassphraseConfirm(e.target.value)} placeholder="Ripeti la frase segreta" minLength={12} autoComplete="new-password" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphraseConfirm(v => !v)} aria-label="Mostra conferma frase">{showVaultPassphraseConfirm ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><p className="card-sub">Questa frase cifra i video. È diversa dalla password dell’account e non può essere recuperata se la dimentichi.</p></>}
-            <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>{mode === 'login' ? 'Entra nella cassaforte' : 'Crea account'} <ArrowUpRight size={17}/></>}</button>
+            <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="La tua password" autoComplete="current-password" required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
+            <label>Frase di sicurezza</label>
+            <div className="input-wrap"><ShieldCheck size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} placeholder="La frase segreta della cassaforte" minLength={12} autoComplete="off" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase di sicurezza">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
+            <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>Accedi <ArrowUpRight size={17}/></>}</button>
           </form>
-          {mode === 'login' && <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>}
-          <div className="auth-switch">{mode === 'login' ? 'Non hai ancora un account?' : 'Hai già un account?'} <button onClick={() => {setMode(mode === 'login' ? 'signup' : 'login');setError('');setMessage('');setVaultPassphrase('');setVaultPassphraseConfirm('');}}>{mode === 'login' ? 'Registrati' : 'Accedi'}</button></div>
-
-          <div className="auth-foot"><LockKeyhole size={13}/> Le tue credenziali non vengono mostrate né condivise.</div>
+          <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>
+          <div className="auth-foot"><LockKeyhole size={13}/> Accesso consentito esclusivamente al proprietario.</div>
         </div>
       </section>
       <footer className="page-foot">VAULT <span>·</span> PRIVATE VIDEO STORAGE</footer>
@@ -2643,12 +2679,12 @@ function App() {
       </section>
       </div></div>}
       {accountOpen && <div className="modal-backdrop" onClick={() => {if (!accountBusy) {setAccountOpen(false);setSettingsHubOpen(true);}}}><div className="share-modal account-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" disabled={accountBusy} onClick={() => {setAccountOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><UserRound size={21}/></div><div className="section-kicker">IL TUO ACCOUNT</div><h2>Profilo e credenziali</h2><p>Gestisci i dati dell’account. La frase segreta Vault resta separata dalla password.</p><div className="account-field"><label>Email attuale</label><div className="account-current">{session.user.email}</div></div><label>Nome visualizzato</label><div className="input-wrap"><UserRound size={17}/><input value={accountName} onChange={e => setAccountName(e.target.value)} maxLength={60} placeholder="Nome profilo"/></div><button className="primary-btn copy-btn" type="button" disabled={accountBusy} onClick={saveAccountName}>{accountBusy ? <LoaderCircle className="spin" size={16}/> : <Check size={16}/>} Salva nome</button><div className="account-divider"/><label>Nuovo indirizzo email</label><div className="input-wrap"><Mail size={17}/><input type="email" value={accountEmail} onChange={e => setAccountEmail(e.target.value)} autoComplete="email" placeholder="nuova@email.com"/></div><button className="secondary-share-btn" type="button" disabled={accountBusy} onClick={requestAccountEmailChange}>Richiedi cambio email</button><p className="card-sub account-hint">Il cambio potrebbe richiedere la conferma tramite email.</p><div className="account-divider"/><label>Password attuale</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={currentAccountPassword} onChange={e => setCurrentAccountPassword(e.target.value)} autoComplete="current-password" placeholder="Password attuale"/></div><label>Nuova password</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={newAccountPassword} onChange={e => setNewAccountPassword(e.target.value)} minLength={8} autoComplete="new-password" placeholder="Almeno 8 caratteri"/></div><label>Conferma nuova password</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={confirmAccountPassword} onChange={e => setConfirmAccountPassword(e.target.value)} minLength={8} autoComplete="new-password" placeholder="Ripeti la nuova password"/></div><button className="secondary-share-btn" type="button" disabled={accountBusy || !currentAccountPassword || newAccountPassword.length < 8 || !confirmAccountPassword} onClick={updateAccountPassword}>Aggiorna password</button>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}</div></div>}
-      {securityOpen && <div className="modal-backdrop" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><div className="share-modal security-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><ShieldCheck size={21}/></div><div className="section-kicker">CONTROLLO E PROTEZIONE</div><h2>Centro sicurezza</h2><p>Gestisci i link temporanei e controlla le attività recenti del tuo account.</p><button className="secondary-share-btn" type="button" onClick={enableBrowserNotifications} disabled={notificationsEnabled}>{notificationsEnabled ? <><Check size={16}/> Notifiche locali attive</> : 'Attiva notifiche su questo dispositivo'}</button><p className="account-hint">Notifiche del browser solo mentre Vault è aperto; non sono avvisi push quando il sito è chiuso.</p><div className="security-device"><Smartphone size={18}/><div><b>Sessione corrente</b><span>{getDeviceLabel()}</span></div><span className="current-device-pill">ATTIVA</span></div><div className="security-section-head"><h3>Sessioni riconosciute</h3><span className="account-hint">Dagli accessi recenti</span></div><div className="security-list">{activity.filter(entry => entry.event_type === 'login').slice(0,5).map(entry => <div className="security-row" key={entry.id}><div className="security-row-main"><b>{entry.details || 'Accesso registrato'}</b><span>{new Date(entry.created_at).toLocaleString('it-IT')}</span></div></div>)}</div><p className="account-hint">Questa è la cronologia degli accessi registrati da Vault, non l’elenco live delle sessioni aperte.</p><button className="secondary-share-btn" type="button" onClick={signOutOtherSessions}>Disconnetti gli altri dispositivi</button><p className="account-hint">Supabase consente di revocare le altre sessioni, ma non fornisce a questa app l’elenco dettagliato dei dispositivi. I token di accesso già emessi possono restare validi fino alla scadenza.</p><div className="account-divider"/><div className="security-section-head"><h3>Avvisi</h3><span className="account-hint">{securityAlerts.length} da controllare</span></div>{securityAlerts.length ? <div className="security-list">{securityAlerts.map(share => { const expired = new Date(share.expires_at).getTime() <= Date.now(); return <div className="security-row" key={'alert-'+share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{expired ? 'Link scaduto: la copia sarà rimossa' : 'Link in scadenza entro 15 minuti'}</span></div><span className="current-device-pill">{expired ? 'SCADUTO' : 'IN SCADENZA'}</span></div>; })}</div> : <div className="security-empty">Nessun link in scadenza nei prossimi 15 minuti.</div>}<div className="account-divider"/><div className="security-section-head"><h3>Link temporanei</h3><button className="text-btn" type="button" onClick={loadSecurityData}>Aggiorna</button></div>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}{securityLoading ? <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/> Caricamento…</div> : shares.length === 0 ? <div className="security-empty">Non hai ancora creato link temporanei.</div> : <div className="security-list">{shares.map(share => { const expired = new Date(share.expires_at).getTime() <= Date.now(); const revoked = Boolean(share.revoked_at); return <div className="security-row" key={share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{revoked ? (expired ? 'Scaduto e ripulito' : 'Revocato') : expired ? 'Scaduto' : 'Attivo'} · scade {new Date(share.expires_at).toLocaleString('it-IT')}</span></div>{!revoked && <button className="revoke-btn" type="button" onClick={() => revokeShare(share)}>{expired ? 'Pulisci' : 'Revoca'}</button>}</div>; })}</div>}<div className="account-divider"/><div className="security-section-head"><h3>Attività recenti</h3><span className="account-hint">Ultime 40 azioni</span></div><p className="account-hint">Registro applicativo: annota le operazioni eseguite da Vault, ma non è un registro forense indipendente o non modificabile.</p>{activity.length === 0 ? <div className="security-empty">Le attività appariranno qui.</div> : <div className="security-list activity-list">{activity.map(entry => <div className="activity-row" key={entry.id}><div><b>{{login:'Accesso',video_uploaded:'Video caricato',video_opened:'Video aperto',video_renamed:'Video rinominato',video_deleted:(entry.details || '').includes('cestino') ? ((entry.details || '').includes('definitivamente') ? 'Video eliminato definitivamente' : 'Video spostato nel cestino') : 'Video eliminato',share_created:'Link creato',share_revoked:'Link revocato',password_changed:'Password aggiornata',email_change_requested:'Cambio email richiesto',other_sessions_signed_out:'Altre sessioni revocate',vault_unlocked:'Cassaforte sbloccata'}[entry.event_type] || 'Attività'}</b><span>{entry.item_name || entry.details || '—'}</span></div><time>{new Date(entry.created_at).toLocaleString('it-IT')}</time></div>)}</div>}</div></div>}
+      {securityOpen && <div className="modal-backdrop" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><div className="share-modal security-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" onClick={() => {setSecurityOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><ShieldCheck size={21}/></div><div className="section-kicker">CONTROLLO E PROTEZIONE</div><h2>Centro sicurezza</h2><p>Gestisci i link di condivisione e controlla le attività recenti del tuo account.</p><button className="secondary-share-btn" type="button" onClick={enableBrowserNotifications} disabled={notificationsEnabled}>{notificationsEnabled ? <><Check size={16}/> Notifiche locali attive</> : 'Attiva notifiche su questo dispositivo'}</button><p className="account-hint">Notifiche del browser solo mentre Vault è aperto; non sono avvisi push quando il sito è chiuso.</p><div className="security-device"><Smartphone size={18}/><div><b>Sessione corrente</b><span>{getDeviceLabel()}</span></div><span className="current-device-pill">ATTIVA</span></div><div className="security-section-head"><h3>Sessioni riconosciute</h3><span className="account-hint">Dagli accessi recenti</span></div><div className="security-list">{activity.filter(entry => entry.event_type === 'login').slice(0,5).map(entry => <div className="security-row" key={entry.id}><div className="security-row-main"><b>{entry.details || 'Accesso registrato'}</b><span>{new Date(entry.created_at).toLocaleString('it-IT')}</span></div></div>)}</div><p className="account-hint">Questa è la cronologia degli accessi registrati da Vault, non l’elenco live delle sessioni aperte.</p><button className="secondary-share-btn" type="button" onClick={signOutOtherSessions}>Disconnetti gli altri dispositivi</button><p className="account-hint">Supabase consente di revocare le altre sessioni, ma non fornisce a questa app l’elenco dettagliato dei dispositivi. I token di accesso già emessi possono restare validi fino alla scadenza.</p><div className="account-divider"/><div className="security-section-head"><h3>Avvisi</h3><span className="account-hint">{securityAlerts.length} da controllare</span></div>{securityAlerts.length ? <div className="security-list">{securityAlerts.map(share => { const expired = new Date(share.expires_at).getTime() <= Date.now(); return <div className="security-row" key={'alert-'+share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{expired ? 'Link scaduto: la copia sarà rimossa' : 'Link in scadenza entro 15 minuti'}</span></div><span className="current-device-pill">{expired ? 'SCADUTO' : 'IN SCADENZA'}</span></div>; })}</div> : <div className="security-empty">Nessun link in scadenza nei prossimi 15 minuti.</div>}<div className="account-divider"/><div className="security-section-head"><h3>Link condivisi</h3><button className="text-btn" type="button" onClick={loadSecurityData}>Aggiorna</button></div>{error && <div className="notice error"><AlertCircle size={16}/>{error}</div>}{message && <div className="notice success"><Check size={16}/>{message}</div>}{securityLoading ? <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/> Caricamento…</div> : shares.length === 0 ? <div className="security-empty">Non hai ancora creato link condivisi.</div> : <div className="security-list">{shares.map(share => { const expired = Boolean(share.expires_at && new Date(share.expires_at).getTime() <= Date.now()); const revoked = Boolean(share.revoked_at); const validity = share.expires_at ? 'scade ' + new Date(share.expires_at).toLocaleString('it-IT') : 'senza scadenza'; return <div className="security-row" key={share.id}><div className="security-row-main"><b>{share.file_name}</b><span>{revoked ? (expired ? 'Scaduto e ripulito' : 'Revocato') : expired ? 'Scaduto' : 'Attivo'} · {validity}</span></div>{!revoked && <button className="revoke-btn" type="button" onClick={() => revokeShare(share)}>{expired ? 'Pulisci' : 'Revoca'}</button>}</div>; })}</div>}<div className="account-divider"/><div className="security-section-head"><h3>Attività recenti</h3><span className="account-hint">Ultime 40 azioni</span></div><p className="account-hint">Registro applicativo: annota le operazioni eseguite da Vault, ma non è un registro forense indipendente o non modificabile.</p>{activity.length === 0 ? <div className="security-empty">Le attività appariranno qui.</div> : <div className="security-list activity-list">{activity.map(entry => <div className="activity-row" key={entry.id}><div><b>{{login:'Accesso',video_uploaded:'Video caricato',video_opened:'Video aperto',video_renamed:'Video rinominato',video_deleted:(entry.details || '').includes('cestino') ? ((entry.details || '').includes('definitivamente') ? 'Video eliminato definitivamente' : 'Video spostato nel cestino') : 'Video eliminato',share_created:'Link creato',share_revoked:'Link revocato',password_changed:'Password aggiornata',email_change_requested:'Cambio email richiesto',other_sessions_signed_out:'Altre sessioni revocate',vault_unlocked:'Cassaforte sbloccata'}[entry.event_type] || 'Attività'}</b><span>{entry.item_name || entry.details || '—'}</span></div><time>{new Date(entry.created_at).toLocaleString('it-IT')}</time></div>)}</div>}</div></div>}
       {settingsOpen && <div className="modal-backdrop" onClick={() => {if (!rotationBusy) {setSettingsOpen(false);setSettingsHubOpen(true);}}}><div className="share-modal settings-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" disabled={rotationBusy} onClick={() => {setSettingsOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><KeyRound size={21}/></div><div className="section-kicker">IMPOSTAZIONI DI SICUREZZA</div><h2>Modifica frase segreta</h2><p>Vault ricifrerà tutti i video con la nuova frase. Le frasi vengono elaborate solo sul dispositivo e non vengono inviate ai server.</p><div className="security-option" style={{marginBottom:20,padding:16,border:'1px solid var(--border)',borderRadius:14}}><div className="section-kicker">PRIVACY DEI FILE</div><h3 style={{margin:'6px 0'}}>Proteggi i nomi dei video esistenti</h3><p style={{margin:'0 0 12px'}}>Sostituisce i vecchi nomi visibili negli archivi con nomi casuali. I nomi originali restano disponibili in Vault, salvati in metadati cifrati.</p><button className="primary-btn" type="button" disabled={metadataMigrationBusy || rotationBusy || !vaultKey || !videos.length} onClick={protectExistingVideoNames}>{metadataMigrationBusy ? 'Protezione in corso…' : 'Proteggi i video esistenti'}</button>{metadataMigrationProgress && <p role="status" style={{margin:'10px 0 0'}}>{metadataMigrationProgress}</p>}</div><form onSubmit={changeVaultPassphrase}><label>Frase segreta attuale</label><div className="input-wrap"><KeyRound size={17}/><input type="password" value={currentVaultPassphrase} onChange={e => setCurrentVaultPassphrase(e.target.value)} autoComplete="current-password" required placeholder="Inserisci la frase attuale"/></div><label>Nuova frase segreta</label><div className="input-wrap"><KeyRound size={17}/><input type={showNewVaultPassphrase ? 'text' : 'password'} value={newVaultPassphrase} onChange={e => setNewVaultPassphrase(e.target.value)} minLength={12} autoComplete="new-password" required placeholder="Almeno 12 caratteri"/><button className="eye-btn" type="button" onClick={() => setShowNewVaultPassphrase(v => !v)} aria-label="Mostra nuova frase">{showNewVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><label>Conferma nuova frase</label><div className="input-wrap"><KeyRound size={17}/><input type={showNewVaultPassphraseConfirm ? 'text' : 'password'} value={newVaultPassphraseConfirm} onChange={e => setNewVaultPassphraseConfirm(e.target.value)} minLength={12} autoComplete="new-password" required placeholder="Ripeti la nuova frase"/><button className="eye-btn" type="button" onClick={() => setShowNewVaultPassphraseConfirm(v => !v)} aria-label="Mostra conferma nuova frase">{showNewVaultPassphraseConfirm ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div><p className="card-sub settings-warning">Non chiudere la pagina durante la procedura. Gli originali vengono eliminati solo dopo la verifica di tutte le nuove copie.</p><button className="primary-btn copy-btn" disabled={rotationBusy}>{rotationBusy ? <><LoaderCircle className="spin" size={17}/> Aggiornamento in corso…</> : <><ShieldCheck size={17}/> Ricifra e aggiorna la frase</>}</button></form>{rotationProgress && <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/>{rotationProgress}</div>}</div></div>}
       {trashOpen && <div className="modal-backdrop" onClick={() => !trashActionId && setTrashOpen(false)}><div className="share-modal trash-modal" onClick={e => e.stopPropagation()}><button className="modal-close" disabled={Boolean(trashActionId)} onClick={() => setTrashOpen(false)}><X size={18}/></button><div className="modal-icon"><Trash2 size={21}/></div><div className="section-kicker">RECUPERO DEI CONTENUTI</div><h2>Cestino</h2><p>I video qui restano nel provider cloud e continuano a occupare spazio. Non vengono eliminati automaticamente: puoi ripristinarli oppure eliminarli definitivamente quando decidi tu.</p>{trashedVideos.length === 0 ? <div className="security-empty">Il cestino è vuoto.</div> : <><div className="trash-bulk-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={restoreAllTrashedVideos}>{trashActionId === 'bulk-restore' ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Recupera tutto</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={emptyTrash}>{trashActionId === 'bulk-empty' ? <LoaderCircle className="spin" size={14}/> : <Trash2 size={14}/>} Svuota cestino</button></div>{trashBulkProgress && <div className="incoming-share-status"><LoaderCircle className="spin" size={16}/>{trashBulkProgress}</div>}<div className="trash-list">{trashedVideos.map(item => <div className="trash-row" key={item.id}><div className="trash-row-copy"><b>{item.displayName || getDisplayName(item.name)}</b><span>{item.providerLabel} · {formatSize(item.size)} · nel cestino dal {new Date(item.trashedAt).toLocaleDateString('it-IT')}</span></div><div className="trash-row-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => restoreVideo(item)}>{trashActionId === item.id ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Ripristina</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => permanentlyDeleteVideo(item)}><Trash2 size={14}/> Elimina</button></div></div>)}</div></>}</div></div>}
       {previewUrl && <div className="modal-backdrop" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><div className="share-modal video-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><X size={18}/></button><div className="section-kicker">DECIFRATO SOLO IN MEMORIA</div><h2>{previewName}</h2><div className="video-player-wrap"><video ref={videoElementRef} src={previewUrl} controls autoPlay playsInline style={{width:'100%',maxHeight:'60vh',marginTop:16,background:'#000'}}/>{!isAppleVideoDevice() && <button className="fullscreen-btn" onClick={requestVideoFullscreen}><Maximize2 size={17}/> Schermo intero</button>}</div></div></div>}
       {renameItem && <div className="modal-backdrop" onClick={() => !renameBusy && setRenameItem(null)}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => !renameBusy && setRenameItem(null)}><X size={18}/></button><div className="modal-icon"><Pencil size={21}/></div><div className="section-kicker">MODIFICA VIDEO</div><h2>Rinomina video</h2><p>Modifica il nome con cui compare nella tua libreria. Il contenuto cifrato non viene modificato.</p><form onSubmit={saveRename}><input className="rename-input" value={renameValue} onChange={e => setRenameValue(e.target.value)} maxLength={100} autoFocus placeholder="Nome del video"/><button className="primary-btn copy-btn" disabled={renameBusy}>{renameBusy ? <LoaderCircle className="spin" size={17}/> : <Check size={17}/>} Salva nome</button></form></div></div>}
-      {shareItem && <div className="modal-backdrop" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><X size={18}/></button><div className="modal-icon"><Share2 size={21}/></div><div className="section-kicker">CONDIVISIONE SICURA</div><h2>Condividi questo video</h2><p>Scegli se inviare un link temporaneo oppure una copia del file, che resterà sul dispositivo di chi la riceve.</p><div className="share-file"><Film size={17}/><span>{shareItem.displayName || getDisplayName(shareItem.name)}</span></div><button className="secondary-share-btn" disabled={shareBusy} onClick={createTemporaryLink}>{shareBusy && !copyFile ? <LoaderCircle className="spin" size={16}/> : <Clock3 size={16}/>} Crea link valido 1 ora</button>{shareUrl && <><div className="share-link">{shareUrl}</div><button className="primary-btn copy-btn" onClick={copyShare}>{copied ? <><Check size={17}/> Link copiato</> : <><Copy size={17}/> Copia link</>}</button></>}<div className="share-divider">OPPURE</div><button className="primary-btn copy-btn" disabled={shareBusy} onClick={copyFile ? sendPreparedCopy : prepareCopy}>{shareBusy ? <><LoaderCircle className="spin" size={17}/> Preparo la copia…</> : copyFile ? <><Share2 size={17}/> Invia la copia</> : <><Download size={17}/> Prepara una copia da inviare</>}</button><div className="expiry-note"><ShieldCheck size={14}/> La copia inviata non dipende da Vault e non scade. Il link invece dura 60 minuti.</div></div></div>}
+      {shareItem && <div className="modal-backdrop" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><X size={18}/></button><div className="modal-icon"><Share2 size={21}/></div><div className="section-kicker">CONDIVISIONE SICURA</div><h2>Condividi questo video</h2><p>Crea un link di sola visualizzazione per questo video. Puoi scegliere una scadenza oppure mantenerlo attivo fino alla revoca.</p><div className="share-file"><Film size={17}/><span>{shareItem.displayName || getDisplayName(shareItem.name)}</span></div><label className="share-duration-label">Validità del link</label><select className="share-duration-select" value={shareDuration} onChange={e => setShareDuration(e.target.value)} disabled={shareBusy}><option value="3600">1 ora</option><option value="86400">24 ore</option><option value="604800">7 giorni</option><option value="permanent">Senza scadenza · fino alla revoca</option></select><button className="secondary-share-btn" disabled={shareBusy} onClick={() => createShareLink(shareDuration === 'permanent' ? null : Number(shareDuration))}>{shareBusy && !copyFile ? <LoaderCircle className="spin" size={16}/> : shareDuration === 'permanent' ? <ShieldCheck size={16}/> : <Clock3 size={16}/>} {shareDuration === 'permanent' ? 'Crea link permanente' : 'Crea link temporaneo'}</button>{shareUrl && <><div className="share-link">{shareUrl}</div><button className="primary-btn copy-btn" onClick={copyShare}>{copied ? <><Check size={17}/> Link copiato</> : <><Copy size={17}/> Copia link</>}</button></>}<div className="share-divider">OPPURE</div><button className="primary-btn copy-btn" disabled={shareBusy} onClick={copyFile ? sendPreparedCopy : prepareCopy}>{shareBusy ? <><LoaderCircle className="spin" size={17}/> Preparo la copia…</> : copyFile ? <><Share2 size={17}/> Invia la copia</> : <><Download size={17}/> Prepara una copia da inviare</>}</button><div className="expiry-note"><ShieldCheck size={14}/> I link permettono soltanto la visualizzazione del singolo video. Puoi revocarli in qualsiasi momento; le copie già scaricate non possono essere richiamate.</div></div></div>}
     </main>
   );
 }
