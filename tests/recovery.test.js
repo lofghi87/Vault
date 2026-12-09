@@ -20,7 +20,7 @@ test('recovery backup restores the exact AES key', async () => {
     Buffer.from(await webcrypto.subtle.exportKey('raw', restored)),
     Buffer.from(await webcrypto.subtle.exportKey('raw', key))
   );
-  assert.match(backup.fileName, /^vault-recovery-\\d{4}-\\d{2}-\\d{2}\\.json$/);
+  assert.match(backup.fileName, /^vault-recovery-\d{4}-\d{2}-\d{2}\.json$/);
 });
 
 test('wrong recovery code is rejected', async () => {
