@@ -1291,14 +1291,29 @@ function App() {
             console.warn('Video salvato su Google Drive, ma metadati non salvati:', metadataError);
             metadataWarnings.push(file.name + ': video salvato, ma nome e dettagli non sincronizzati (' + (metadataError.message || 'errore metadati') + ')');
           }
-          await logActivity(session.user.id, 'video_uploaded', null, 'Video cifrato sul dispositivo e salvato su Google Drive · ' + googleAccount.email);
+          try {
+            await logActivity(session.user.id, 'video_uploaded', null, 'Video cifrato sul dispositivo e salvato su Google Drive · ' + googleAccount.email);
+          } catch (activityError) {
+            console.warn('Video salvato su Google Drive, ma registro attività non aggiornato:', activityError);
+          }
         } else {
           await b2Upload(session, path, encrypted);
-          await saveEncryptedVideoMetadata(session.user.id, path, {
-            name: file.name,
-            mime: file.type || getOriginalVideoMime(file.name),
-          }, vaultKey);
-          await logActivity(session.user.id, 'video_uploaded', null, 'Video cifrato sul dispositivo e salvato su Backblaze B2');
+          // Il caricamento è confermato da Backblaze: metadati e registro attività
+          // sono operazioni accessorie e non devono trasformarlo in un falso fallimento.
+          try {
+            await saveEncryptedVideoMetadata(session.user.id, path, {
+              name: file.name,
+              mime: file.type || getOriginalVideoMime(file.name),
+            }, vaultKey);
+          } catch (metadataError) {
+            console.warn('Video salvato su Backblaze, ma metadati non salvati:', metadataError);
+            metadataWarnings.push(file.name + ': video salvato, ma nome e dettagli non sincronizzati (' + (metadataError.message || 'errore metadati') + ')');
+          }
+          try {
+            await logActivity(session.user.id, 'video_uploaded', null, 'Video cifrato sul dispositivo e salvato su Backblaze B2');
+          } catch (activityError) {
+            console.warn('Video salvato su Backblaze, ma registro attività non aggiornato:', activityError);
+          }
         }
       } catch (uploadError) {
         let recoveredFromDrive = false;
