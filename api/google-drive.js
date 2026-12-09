@@ -257,6 +257,6 @@ export default async function handler(req, res) {
     return send(res, 400, { error: 'Operazione Google Drive non riconosciuta.' });
   } catch (error) {
     console.error('[Vault Google Drive]', error);
-    return send(res, 400, { error: error?.message || 'Operazione Google Drive non riuscita.' });
+    return send(res, error?.status || 400, { error: error?.message || 'Operazione Google Drive non riuscita.' });
   }
 }
