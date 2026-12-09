@@ -2216,7 +2216,7 @@ function App() {
   const backblazeVideoBytes = videos.filter(item => item.provider !== 'google').reduce((sum, item) => sum + Number(item.size || 0), 0);
   const driveVideoBytes = videos.filter(item => item.provider === 'google').reduce((sum, item) => sum + Number(item.size || 0), 0);
   const backblazeUsedBytes = Number(storageQuota?.usedBytes || 0);
-  const backblazeLimitBytes = Number(storageQuota?.personalLimitBytes || 2_000_000_000);
+  const backblazeLimitBytes = Number(storageQuota?.personalLimitBytes || 10_000_000_000);
   const backblazeVideoSegment = Math.min(backblazeVideoBytes, backblazeUsedBytes);
   const backblazeOtherSegment = Math.max(0, backblazeUsedBytes - backblazeVideoSegment);
   const driveTotalUsedBytes = Number(googleDriveQuota?.usedBytes || 0);
@@ -2490,7 +2490,7 @@ function App() {
                     <div><span className="legend-dot usage-other"/><span>Altri dati Vault, inclusi i link temporanei</span><b>{formatSize(backblazeOtherSegment)}</b></div>
                   </div>
                   <div className="overview-free-space"><span>Spazio disponibile</span><strong>{formatSize(Math.max(0, backblazeLimitBytes - backblazeUsedBytes))}</strong></div>
-                  <p className="overview-footnote">Il limite di 2 GB è il limite personale applicato da Vault. Il conteggio include anche le copie temporanee dei link.</p>
+                  <p className="overview-footnote">Il limite di 10 GB corrisponde allo spazio Backblaze disponibile per il proprietario di Vault. Il conteggio include anche le copie temporanee dei link.</p>
                 </>
               ) : (
                 <div className="overview-unavailable"><AlertCircle size={17}/><span>Non riesco a leggere la quota Backblaze in questo momento. Aggiorna i dati per riprovare.</span></div>

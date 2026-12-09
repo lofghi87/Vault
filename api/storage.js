@@ -21,8 +21,8 @@ function send(res, status, body) {
   res.status(status).json(body);
 }
 
-const PERSONAL_QUOTA_BYTES = 2_000_000_000;
-const GLOBAL_SAFE_LIMIT_BYTES = 8_000_000_000;
+const PERSONAL_QUOTA_BYTES = 10_000_000_000;
+const GLOBAL_SAFE_LIMIT_BYTES = 10_000_000_000;
 
 // Counts all current objects, including temporary share copies, across the bucket.
 async function getBucketUsage(userId) {
@@ -410,7 +410,7 @@ export default async function handler(req, res) {
           await deleteObject(key);
           return send(res, usage.userBytes > PERSONAL_QUOTA_BYTES ? 413 : 507, {
             error: usage.userBytes > PERSONAL_QUOTA_BYTES
-              ? 'Hai superato lo spazio personale di 2 GB. Il nuovo caricamento è stato annullato.'
+              ? 'Hai superato lo spazio Backblaze disponibile di 10 GB. Il nuovo caricamento è stato annullato.'
               : 'Vault ha raggiunto il limite di sicurezza dello spazio condiviso. Il nuovo caricamento è stato annullato.',
           });
         }
@@ -430,7 +430,7 @@ export default async function handler(req, res) {
         return send(res, 400, { error: 'Dimensione del caricamento non valida.' });
       }
       if (requestedSize > PERSONAL_QUOTA_BYTES) {
-        return send(res, 413, { error: 'Il singolo video supera lo spazio massimo di 2 GB del tuo account.' });
+        return send(res, 413, { error: 'Il singolo video supera lo spazio massimo di 10 GB del tuo archivio Backblaze.' });
       }
       try {
         await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: key }));
@@ -440,7 +440,7 @@ export default async function handler(req, res) {
       }
       const usage = await getBucketUsage(userId);
       if (usage.userBytes + requestedSize > PERSONAL_QUOTA_BYTES) {
-        return send(res, 413, { error: 'Hai esaurito i 2 GB di spazio personale. Elimina un video per liberare spazio.' });
+        return send(res, 413, { error: 'Hai esaurito i 10 GB di spazio Backblaze. Elimina un video per liberare spazio.' });
       }
       if (usage.totalBytes + requestedSize > GLOBAL_SAFE_LIMIT_BYTES) {
         return send(res, 507, { error: 'Lo spazio disponibile di Vault è temporaneamente esaurito. I tuoi video restano accessibili, ma per ora non è possibile caricarne altri.' });
