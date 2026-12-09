@@ -2358,17 +2358,22 @@ function App() {
 
   if (incomingShare) return (
     <main className="auth-page incoming-share-page">
-      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div><span className="top-note">{incomingShare.expiresAt || incomingShare.isLegacy ? <><Clock3 size={14}/> LINK TEMPORANEO</> : <><ShieldCheck size={14}/> LINK PERMANENTE</>}</span></div>
-      <section className="auth-layout" style={{ display: 'flex', justifyContent: 'center' }}>
-        <div className="auth-card incoming-share-card">
-          <div className="card-lock"><ShieldCheck size={22}/></div>
-          <div className="section-kicker">VIDEO CONDIVISO IN MODO SICURO</div>
-          <h2>{incomingShare.name}</h2>
-          {incomingShareLoading && <div className="incoming-share-status"><LoaderCircle className="spin" size={20}/> Sto preparando il video…</div>}
-          {incomingShareError && <div className="notice error"><AlertCircle size={16}/>{incomingShareError}</div>}
-          {incomingShareVideoUrl && <div className="recipient-video-wrap"><video src={incomingShareVideoUrl} controls controlsList="nodownload noremoteplayback" disablePictureInPicture playsInline onContextMenu={event => event.preventDefault()} style={{ width: '100%', maxHeight: '55vh', marginTop: 18, background: '#000', borderRadius: 10 }} /><div className="vault-watermark">VAULT · CONTENUTO RISERVATO</div></div>}
-          {incomingShareVideoUrl && <div className="notice capture-warning"><ShieldCheck size={16}/> La pagina non mostra un pulsante di download, ma il browser deve ricevere il video per riprodurlo: chi ha accesso può comunque registrarlo o conservarne una copia. La revoca blocca gli accessi successivi, non può cancellare copie già salvate.</div>}
-          <p className="share-expiry-copy">{incomingShare.expiresAt ? 'Questo link scade il ' + new Date(incomingShare.expiresAt).toLocaleString('it-IT') + '.' : incomingShare.isLegacy ? 'Questo è un vecchio link temporaneo con scadenza gestita dal servizio di archiviazione.' : 'Questo link resta valido finché il proprietario non lo revoca.'}</p>
+      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div></div>
+      <section className="auth-layout owner-login-layout">
+        <div className="auth-card">
+          <div className="section-kicker">ACCESSO ESCLUSIVO</div>
+          <h2>Vault</h2>
+          <p className="card-sub owner-access-copy">È consentito l’accesso solo al proprietario.</p>
+          <form onSubmit={handleAuth}>
+            <label>Email</label>
+            <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="La tua email" autoComplete="username" required /></div>
+            <label>Password</label>
+            <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="La tua password" autoComplete="current-password" required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
+            <label>Frase di sicurezza</label>
+            <div className="input-wrap"><ShieldCheck size={17}/><input type={showVaultPassphrase ? 'text' : 'password'} value={vaultPassphrase} onChange={e => setVaultPassphrase(e.target.value)} placeholder="La frase segreta della cassaforte" minLength={12} autoComplete="off" required/><button className="eye-btn" type="button" onClick={() => setShowVaultPassphrase(v => !v)} aria-label="Mostra frase di sicurezza">{showVaultPassphrase ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
+            <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>Accedi <ArrowUpRight size={17}/></>}</button>
+          </form>
+          <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>
         </div>
       </section>
     </main>
