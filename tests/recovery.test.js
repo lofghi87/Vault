@@ -3,10 +3,6 @@ import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
 import { createRecoveryBackup, restoreRecoveryBackup } from '../src/recovery.js';
 
-globalThis.crypto = webcrypto;
-globalThis.btoa = value => Buffer.from(value, 'binary').toString('base64');
-globalThis.atob = value => Buffer.from(value, 'base64').toString('binary');
-
 async function makeVaultKey() {
   const raw = webcrypto.getRandomValues(new Uint8Array(32));
   return webcrypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']);
