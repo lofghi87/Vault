@@ -2366,8 +2366,8 @@ function App() {
           <h2>{incomingShare.name}</h2>
           {incomingShareLoading && <div className="incoming-share-status"><LoaderCircle className="spin" size={20}/> Sto preparando il video…</div>}
           {incomingShareError && <div className="notice error"><AlertCircle size={16}/>{incomingShareError}</div>}
-          {incomingShareVideoUrl && <div className="recipient-video-wrap"><video src={incomingShareVideoUrl} controls playsInline style={{ width: '100%', maxHeight: '55vh', marginTop: 18, background: '#000', borderRadius: 10 }} /><div className="vault-watermark">VAULT · CONTENUTO RISERVATO</div></div>}
-          {incomingShareVideoUrl && <div className="notice error capture-warning"><ShieldCheck size={16}/> Se questo video viene registrato, Vault lo verrà a sapere. Non registrare né redistribuire questo contenuto.</div>}
+          {incomingShareVideoUrl && <div className="recipient-video-wrap"><video src={incomingShareVideoUrl} controls controlsList="nodownload noremoteplayback" disablePictureInPicture playsInline onContextMenu={event => event.preventDefault()} style={{ width: '100%', maxHeight: '55vh', marginTop: 18, background: '#000', borderRadius: 10 }} /><div className="vault-watermark">VAULT · CONTENUTO RISERVATO</div></div>}
+          {incomingShareVideoUrl && <div className="notice capture-warning"><ShieldCheck size={16}/> La pagina non mostra un pulsante di download, ma il browser deve ricevere il video per riprodurlo: chi ha accesso può comunque registrarlo o conservarne una copia. La revoca blocca gli accessi successivi, non può cancellare copie già salvate.</div>}
           <p className="share-expiry-copy">{incomingShare.expiresAt ? 'Questo link scade il ' + new Date(incomingShare.expiresAt).toLocaleString('it-IT') + '.' : incomingShare.isLegacy ? 'Questo è un vecchio link temporaneo con scadenza gestita dal servizio di archiviazione.' : 'Questo link resta valido finché il proprietario non lo revoca.'}</p>
         </div>
       </section>
