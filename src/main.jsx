@@ -1118,8 +1118,8 @@ function App() {
     }
     if (newVaultPassphrase.length < 12) { setError('La nuova frase deve contenere almeno 12 caratteri.'); return; }
     if (newVaultPassphrase !== newVaultPassphraseConfirm) { setError('Le due nuove frasi non coincidono.'); return; }
-    if (newVaultPassphrase === currentVaultPassphrase) { setError('Scegli una frase diversa da quella attuale.'); return; }
-    if (!window.confirm('Vault creerà nuove copie cifrate su ciascuno spazio, verificherà i file e solo dopo eliminerà gli originali. I link temporanei attivi verranno revocati. Tieni aperta la pagina fino al termine. Vuoi continuare?')) return;
+    if (!recoveryUnlocked && newVaultPassphrase === currentVaultPassphrase) { setError('Scegli una frase diversa da quella attuale.'); return; }
+    if (!window.confirm('Vault creerà nuove copie cifrate su ciascuno spazio, verificherà i file e solo dopo eliminerà gli originali. I link temporanei attivi verranno revocati. Tieni aperta la pagina fino al termine. Al termine dovrai salvare il nuovo file di recupero e il nuovo codice. Vuoi continuare?')) return;
 
     setRotationBusy(true);
     setRotationProgress('Preparazione della nuova chiave…');
@@ -1326,6 +1326,9 @@ function App() {
     setRecoveryUnlocked(false);
     setRecoveryCodeInput('');
     setRecoveryBackup(null);
+    setCurrentVaultPassphrase('');
+    setNewVaultPassphrase('');
+    setNewVaultPassphraseConfirm('');
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(''); setPreviewName('');
     await supabase.auth.signOut({ scope: 'local' });
