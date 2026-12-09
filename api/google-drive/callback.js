@@ -23,6 +23,9 @@ export default async function handler(req, res) {
   try {
     if (req.query?.error) throw new Error('Google non ha autorizzato il collegamento. Puoi riprovare dalle impostazioni di Vault.');
     const pending = await userFromCallbackState(admin, state);
+    if (!process.env.VAULT_OWNER_USER_ID || pending.user_id !== process.env.VAULT_OWNER_USER_ID) {
+      throw new Error('Collegamento Google riservato al proprietario di Vault.');
+    }
     const code = String(req.query?.code || '');
     if (!code) throw new Error('Google non ha restituito il codice di autorizzazione.');
 
