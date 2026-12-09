@@ -1643,14 +1643,29 @@ function App() {
     let sharePath = '';
     let shareRecordId = '';
     try {
+      // Ogni condivisione è ricifrata con una chiave AES-256 casuale e dedicata.
+      // Non esportare mai vaultKey nel link: quella chiave protegge l'intera cassaforte.
       const shareId = crypto.randomUUID();
-      sharePath = session.user.id + '/_shares/' + shareId + '/video' + (shareItem.encrypted ? '.vlt' : '.bin');
-      if (shareItem.provider === 'google') {
-        const encryptedSource = await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size);
-        await b2Upload(session, sharePath, encryptedSource);
-      } else {
-        await b2Copy(session, shareItem.path, sharePath);
+      sharePath = session.user.id + '/_shares/' + shareId + '/video.vlt';
+
+      const sourceBlob = shareItem.provider === 'google'
+        ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
+        : await b2Download(session, shareItem.path);
+
+      let plainVideo = sourceBlob;
+      if (shareItem.encrypted) {
+        if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
+        plainVideo = await decryptVideo(sourceBlob, vaultKey, shareItem.mime || 'video/mp4');
       }
+
+      const shareKey = await crypto.subtle.generateKey(
+        { name: 'AES-GCM', length: 256 },
+        true,
+        ['encrypt', 'decrypt']
+      );
+      const encryptedShareCopy = await encryptVideo(plainVideo, shareKey);
+      await b2Upload(session, sharePath, encryptedShareCopy);
+
       const expiresAt = new Date(Date.now() + SHARE_SECONDS * 1000).toISOString();
       const signedUrl = await b2SignedUrl(session, sharePath, SHARE_SECONDS);
       const { data: shareRecord, error: recordError } = await supabase.from('vault_shares').insert({
@@ -1659,18 +1674,15 @@ function App() {
       }).select('id').single();
       if (recordError) throw recordError;
       shareRecordId = shareRecord?.id || '';
-      let url = signedUrl;
-      if (shareItem.encrypted) {
-        if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
-        const rawKey = await crypto.subtle.exportKey('raw', vaultKey);
-        const payload = {
-          url,
-          key: bytesToBase64(new Uint8Array(rawKey)),
-          mime: shareItem.mime || 'video/mp4',
-          name: shareItem.displayName || getDisplayName(shareItem.name)
-        };
-        url = window.location.origin + window.location.pathname + '#share=' + encodeURIComponent(JSON.stringify(payload));
-      }
+
+      const rawShareKey = await crypto.subtle.exportKey('raw', shareKey);
+      const payload = {
+        url: signedUrl,
+        key: bytesToBase64(new Uint8Array(rawShareKey)),
+        mime: shareItem.mime || 'video/mp4',
+        name: shareItem.displayName || getDisplayName(shareItem.name)
+      };
+      const url = window.location.origin + window.location.pathname + '#share=' + encodeURIComponent(JSON.stringify(payload));
       setShareUrl(url);
       await logActivity(session.user.id, 'share_created', null, 'Creato link temporaneo con copia separata revocabile');
       await loadSecurityData();
