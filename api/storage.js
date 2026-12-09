@@ -1,6 +1,7 @@
 import { createClient } from '@supabase/supabase-js';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
+import { hashShareToken, isShareActive, isShareTokenValid, isOwnerUser } from '../lib/share-access.js';
 import { S3Client, ListObjectsV2Command, PutObjectCommand, GetObjectCommand, DeleteObjectsCommand, CopyObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
@@ -77,6 +78,61 @@ export default async function handler(req, res) {
     if (!endpoint || !bucket || !process.env.B2_KEY_ID || !process.env.B2_APPLICATION_KEY) {
       return send(res, 503, { error: 'Storage Backblaze non configurato.' });
     }
+    const body = req.body || {};
+    const action = body.action;
+
+    // Public view-only share resolution: token stays in the POST body, never in the URL.
+    // Every request re-checks expiry and revocation before streaming the encrypted object.
+    if (action === 'downloadShare') {
+      const token = typeof body.token === 'string' ? body.token : '';
+      if (!isShareTokenValid(token)) return send(res, 404, { error: 'Condivisione non disponibile.' });
+      if (!process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.VAULT_OWNER_USER_ID) {
+        return send(res, 503, { error: 'Servizio di condivisione non configurato.' });
+      }
+      const admin = createClient(process.env.VITE_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
+        auth: { persistSession: false, autoRefreshToken: false },
+      });
+      const tokenHash = hashShareToken(token);
+      const { data: share, error: shareError } = await admin.from('vault_shares')
+        .select('user_id,storage_path,expires_at,revoked_at')
+        .eq('token_hash', tokenHash).maybeSingle();
+      if (shareError) throw new Error('Verifica della condivisione non riuscita.');
+      if (!share || !isOwnerUser(share.user_id, process.env.VAULT_OWNER_USER_ID) || !isShareActive(share)) {
+        return send(res, 404, { error: 'Condivisione scaduta, revocata o non disponibile.' });
+      }
+      const shareKey = safeKey(share.storage_path, share.user_id);
+      if (!shareKey.startsWith(share.user_id + '/_shares/')) return send(res, 404, { error: 'Condivisione non disponibile.' });
+      let object;
+      try {
+        object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: shareKey }));
+      } catch (objectError) {
+        if (objectError?.name === 'NoSuchKey' || objectError?.name === 'NotFound' || objectError?.$metadata?.httpStatusCode === 404) {
+          return send(res, 404, { error: 'Video condiviso non disponibile.' });
+        }
+        throw objectError;
+      }
+      if (!object.Body) return send(res, 404, { error: 'Video condiviso non disponibile.' });
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Referrer-Policy', 'no-referrer');
+      if (object.ContentLength != null && Number.isSafeInteger(Number(object.ContentLength))) res.setHeader('Content-Length', String(object.ContentLength));
+      if (typeof object.Body.pipe === 'function') {
+        object.Body.on('error', streamError => {
+          console.error('[Vault share stream] failed', { name: streamError?.name || 'StreamError' });
+          if (!res.headersSent) send(res, 500, { error: 'Lettura del video condiviso non riuscita.' });
+          else res.destroy(streamError);
+        });
+        object.Body.pipe(res);
+        return;
+      }
+      const bytes = await object.Body.transformToByteArray();
+      res.status(200).send(Buffer.from(bytes));
+      return;
+    }
+
+    const ownerId = process.env.VAULT_OWNER_USER_ID;
+    if (!ownerId) return send(res, 503, { error: 'Autorizzazione proprietario non configurata.' });
     const authHeader = req.headers.authorization || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
     if (!token) return send(res, 401, { error: 'Sessione non valida.' });
@@ -86,8 +142,7 @@ export default async function handler(req, res) {
     const { data: authData, error: authError } = await supabase.auth.getUser(token);
     if (authError || !authData?.user?.id) return send(res, 401, { error: 'Sessione scaduta. Accedi di nuovo.' });
     const userId = authData.user.id;
-    const body = req.body || {};
-    const action = body.action;
+    if (!isOwnerUser(userId, ownerId)) return send(res, 403, { error: 'Accesso riservato al proprietario di Vault.' });
 
     if (action === 'list') {
       const prefix = userId + '/';
