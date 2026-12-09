@@ -116,7 +116,7 @@ export default async function handler(req, res) {
       res.setHeader('Cache-Control', 'private, no-store, max-age=0');
       res.setHeader('X-Content-Type-Options', 'nosniff');
       res.setHeader('Referrer-Policy', 'no-referrer');
-      if (Number.isSafeInteger(Number(object.ContentLength))) res.setHeader('Content-Length', String(object.ContentLength));
+      if (object.ContentLength != null && Number.isSafeInteger(Number(object.ContentLength))) res.setHeader('Content-Length', String(object.ContentLength));
       if (typeof object.Body.pipe === 'function') {
         object.Body.on('error', streamError => {
           console.error('[Vault share stream] failed', { name: streamError?.name || 'StreamError' });
