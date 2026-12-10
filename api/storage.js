@@ -524,6 +524,54 @@ export default async function handler(req, res) {
       return send(res, 200, { url });
     }
 
+    if (action === 'download') {
+      const key = safeKey(body.path, userId);
+      const range = typeof req.headers.range === 'string' ? req.headers.range : '';
+      const rangeMatch = range.match(/^bytes=(\\d*)-(\\d*)$/);
+      if (range && !rangeMatch) return send(res, 416, { error: 'Intervallo di download non valido.' });
+      const commandInput = { Bucket: bucket, Key: key };
+      if (rangeMatch) {
+        const start = rangeMatch[1] ? Number(rangeMatch[1]) : undefined;
+        const end = rangeMatch[2] ? Number(rangeMatch[2]) : undefined;
+        if (start === undefined && end === undefined) return send(res, 416, { error: 'Intervallo di download non valido.' });
+        commandInput.Range = start === undefined ? 'bytes=-' + end : 'bytes=' + start + '-' + (end === undefined ? '' : end);
+      }
+      let object;
+      try {
+        object = await s3.send(new GetObjectCommand(commandInput));
+      } catch (error) {
+        console.error('[Vault B2 download]', {
+          name: error?.name || 'Error',
+          code: error?.Code || error?.code || null,
+          status: error?.$metadata?.httpStatusCode || null,
+          requestId: error?.$metadata?.requestId || null,
+        });
+        if (error?.name === 'NoSuchKey' || error?.name === 'NotFound' || error?.$metadata?.httpStatusCode === 404) {
+          return send(res, 404, { error: 'Video non presente su Backblaze.' });
+        }
+        throw error;
+      }
+      if (!object.Body) return send(res, 404, { error: 'Video non presente su Backblaze.' });
+      res.status(rangeMatch ? 206 : 200);
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      if (object.ContentLength != null) res.setHeader('Content-Length', String(object.ContentLength));
+      if (object.ContentRange) res.setHeader('Content-Range', object.ContentRange);
+      if (typeof object.Body.pipe === 'function') {
+        object.Body.on('error', streamError => {
+          console.error('[Vault B2 download stream]', { name: streamError?.name || 'StreamError' });
+          if (!res.headersSent) send(res, 502, { error: 'Trasferimento del video non riuscito.' });
+          else res.destroy(streamError);
+        });
+        object.Body.pipe(res);
+        return;
+      }
+      const bytes = await object.Body.transformToByteArray();
+      res.send(Buffer.from(bytes));
+      return;
+    }
+
     if (action === 'downloadUrl' || action === 'sign') {
       const key = safeKey(body.path, userId);
       const seconds = action === 'sign' ? Math.min(3600, Math.max(60, Number(body.seconds) || 3600)) : 300;
