@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   googleConfigReady, requireUser, getGoogleAccount, getGoogleAccessToken,
   decryptRefreshToken, googleApi, startGoogleOAuth, listGoogleFiles,
+  createGoogleDownloadTicket, readGoogleDownloadTicket,
 } from '../lib/google-drive.js';
 
 async function hashReadableStream(stream) {
@@ -24,42 +25,72 @@ function getDriveName(value) {
   return value.trim().replace(/[\\/<>:"|?*\u0000-\u001f]/g, '-').slice(0, 180);
 }
 
+async function streamGoogleDownload(res, accessToken, fileId, rangeHeader, fileSize) {
+  if (rangeHeader) {
+    const match = rangeHeader.match(/^bytes=(\\d+)-(\\d+)$/);
+    if (!match) return send(res, 416, { error: 'Intervallo di download non valido.' });
+    const start = Number(match[1]);
+    const end = Number(match[2]);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end >= fileSize) {
+      return send(res, 416, { error: 'Intervallo di download fuori dai limiti del video.' });
+    }
+  }
+  const driveResponse = await googleApi(
+    accessToken,
+    '/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media',
+    { headers: rangeHeader ? { Range: rangeHeader } : {} }
+  );
+  if (!driveResponse.ok || !driveResponse.body) {
+    return send(res, driveResponse.status || 502, { error: 'Non riesco a scaricare il video cifrato da Google Drive.' });
+  }
+  if (rangeHeader && driveResponse.status !== 206) {
+    return send(res, 502, { error: 'Google Drive non ha restituito l’intervallo richiesto.' });
+  }
+  res.status(driveResponse.status === 206 ? 206 : 200);
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+  res.setHeader('Accept-Ranges', 'bytes');
+  const length = driveResponse.headers.get('content-length');
+  const contentRange = driveResponse.headers.get('content-range');
+  if (length) res.setHeader('Content-Length', length);
+  if (contentRange) res.setHeader('Content-Range', contentRange);
+  Readable.fromWeb(driveResponse.body).pipe(res);
+}
+
 export default async function handler(req, res) {
   try {
     if (!googleConfigReady()) return send(res, 503, { error: 'Google Drive non è ancora configurato. Il salvataggio su Backblaze continua a funzionare.' });
 
+    // Il ticket cifrato concede la lettura del solo file già verificato per
+    // un intervallo breve: le richieste Range non ripetono login, query Supabase,
+    // refresh OAuth e verifica dei metadati.
+    if (req.method === 'GET' && req.query?.action === 'download' && req.headers['x-vault-download-ticket']) {
+      const ownerId = process.env.VAULT_OWNER_USER_ID;
+      if (!ownerId) return send(res, 503, { error: 'Autorizzazione proprietario non configurata.' });
+      let ticket;
+      try {
+        ticket = readGoogleDownloadTicket(String(req.headers['x-vault-download-ticket']));
+      } catch {
+        return send(res, 401, { error: 'Sessione temporanea di download non valida o scaduta. Riprova ad aprire il video.' });
+      }
+      if (ticket.userId !== ownerId) return send(res, 403, { error: 'Download non autorizzato.' });
+      return await streamGoogleDownload(res, ticket.accessToken, ticket.fileId, req.headers.range || '', ticket.size);
+    }
+
     const { admin, user } = await requireUser(req);
 
     if (req.method === 'GET' && req.query?.action === 'download') {
+      // Compatibilità con le richieste precedenti senza ticket.
       const account = await getGoogleAccount(admin, user.id, String(req.query.accountId || ''));
       const fileId = String(req.query.fileId || '');
       if (!fileId || fileId.includes('/')) return send(res, 400, { error: 'File Google Drive non valido.' });
-      const rangeHeader = req.headers.range;
-      if (rangeHeader && !/^bytes=\d+-\d+$/.test(rangeHeader)) {
-        return send(res, 416, { error: 'Intervallo di download non valido.' });
-      }
       const accessToken = await getGoogleAccessToken(admin, account);
       const metadataResponse = await googleApi(accessToken, '/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=id,parents');
       const metadata = await metadataResponse.json().catch(() => ({}));
       if (!metadataResponse.ok || !(metadata.parents || []).includes(account.folder_id)) {
         return send(res, 404, { error: 'Video non trovato nella cartella Vault di questo account.' });
       }
-      const driveResponse = await googleApi(
-        accessToken,
-        '/drive/v3/files/' + encodeURIComponent(fileId) + '?alt=media',
-        { headers: rangeHeader ? { Range: rangeHeader } : {} }
-      );
-      if (!driveResponse.ok || !driveResponse.body) return send(res, driveResponse.status || 502, { error: 'Non riesco a scaricare il video cifrato da Google Drive.' });
-      res.status(driveResponse.status === 206 ? 206 : 200);
-      res.setHeader('Content-Type', 'application/octet-stream');
-      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
-      res.setHeader('Accept-Ranges', 'bytes');
-      const length = driveResponse.headers.get('content-length');
-      const contentRange = driveResponse.headers.get('content-range');
-      if (length) res.setHeader('Content-Length', length);
-      if (contentRange) res.setHeader('Content-Range', contentRange);
-      Readable.fromWeb(driveResponse.body).pipe(res);
-      return;
+      return await streamGoogleDownload(res, accessToken, fileId, req.headers.range || '', Number.MAX_SAFE_INTEGER);
     }
 
     if (req.method !== 'POST') return send(res, 405, { error: 'Metodo non consentito.' });
@@ -68,6 +99,39 @@ export default async function handler(req, res) {
     if (action === 'connect') {
       const url = await startGoogleOAuth(admin, user.id);
       return send(res, 200, { url });
+    }
+
+    if (action === 'createDownloadTicket') {
+      const account = await getGoogleAccount(admin, user.id, req.body.accountId);
+      const fileId = String(req.body.fileId || '');
+      if (!fileId || fileId.includes('/')) return send(res, 400, { error: 'File Google Drive non valido.' });
+      const accessToken = await getGoogleAccessToken(admin, account);
+      const metadataResponse = await googleApi(
+        accessToken,
+        '/drive/v3/files/' + encodeURIComponent(fileId) + '?fields=id,name,size,parents'
+      );
+      const metadata = await metadataResponse.json().catch(() => ({}));
+      const size = Number(metadata.size || 0);
+      if (
+        !metadataResponse.ok ||
+        metadata.id !== fileId ||
+        !(metadata.parents || []).includes(account.folder_id) ||
+        !metadata.name?.endsWith('.vlt') ||
+        !Number.isSafeInteger(size) || size <= 0
+      ) {
+        return send(res, 404, { error: 'Video non trovato nella cartella Vault di questo account.' });
+      }
+      const expiresAt = Date.now() + 30 * 60 * 1000;
+      const ticket = createGoogleDownloadTicket({
+        userId: user.id,
+        accountId: account.id,
+        folderId: account.folder_id,
+        fileId,
+        accessToken,
+        size,
+        expiresAt,
+      });
+      return send(res, 200, { ticket, size, expiresAt });
     }
 
     if (action === 'accounts') {
