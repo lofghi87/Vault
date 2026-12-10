@@ -111,7 +111,7 @@ export default async function handler(req, res) {
     .lte('expires_at', now)
     .is('revoked_at', null)
     .order('expires_at', { ascending: true })
-    .limit(100);
+    .limit(25);
 
   if (queryError) {
     console.error('[Vault share cleanup] query failed', { message: queryError.message });
