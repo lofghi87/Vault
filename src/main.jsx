@@ -1112,8 +1112,12 @@ function App() {
           const encryptedSample = await googleDownload(activeSession, googleSample.accountId, googleSample.id, googleSample.size);
           await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(googleSample.name));
           verified = true;
+        } else if (storedVerifier) {
+          // Never replace an existing verifier when it rejects the candidate key.
+          // Otherwise an incorrect phrase could silently take over an empty vault.
+          throw new DOMException('Il verificatore della frase segreta non è valido.', 'OperationError');
         } else {
-          // A genuinely empty vault has no existing ciphertext to authenticate.
+          // A genuinely new, empty vault has no existing ciphertext to authenticate.
           verified = true;
         }
       }
