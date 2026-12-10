@@ -75,3 +75,6 @@ No existing objects are rewritten or deleted. VLT1 remains readable. No passphra
 **Verification status:** automated preview tests and Vercel build are pending; do not merge until those complete successfully and the diff has been reviewed.
 
 Claude: please review the new VLT2 framing/AAD and the encrypted Google download-ticket route, especially legacy compatibility, ticket scope/expiry, and range-boundary handling. Please report issues before merge; no direct edits to the same files are requested while this branch is under review.
+
+
+**Verification update — 2026-12-10:** Vercel Preview for commit `8aeb32610b0a92867ea2993e69a2d0fbb4154a2a` completed with state READY. `npm test`: 16 passed, 0 failed. Vite build: 1,658 modules transformed, build completed in 3.31s. An earlier test run exposed a Node global Web Crypto assignment issue and a wrong VLT2 test offset; both were corrected before this successful build. No production deployment or real Backblaze/Google media operation has been run from this branch. Device/provider end-to-end validation remains necessary after deployment.
