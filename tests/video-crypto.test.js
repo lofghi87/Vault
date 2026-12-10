@@ -46,7 +46,7 @@ test('VLT2 rejects modified ciphertext and modified headers', async () => {
   await assert.rejects(() => decryptVideo(new Blob([bytes]), key), { name: 'OperationError' });
 
   const alteredHeader = new Uint8Array(await encrypted.arrayBuffer());
-  alteredHeader[7] ^= 1;
+  alteredHeader[31] ^= 1;
   await assert.rejects(() => decryptVideo(new Blob([alteredHeader]), key));
 });
 
@@ -55,9 +55,9 @@ test('VLT2 detects reordered chunk records through authenticated chunk indexes',
   const encrypted = await encryptVideo(new Blob([new Uint8Array(140_000).fill(9)]), key, { chunkSize: 64 * 1024 });
   const header = encrypted.slice(0, 32);
   const recordSize = 64 * 1024 + 28;
-  const first = encrypted.slice(20, 20 + recordSize);
-  const second = encrypted.slice(20 + recordSize, 20 + 2 * recordSize);
-  const third = encrypted.slice(20 + 2 * recordSize);
+  const first = encrypted.slice(32, 32 + recordSize);
+  const second = encrypted.slice(32 + recordSize, 32 + 2 * recordSize);
+  const third = encrypted.slice(32 + 2 * recordSize);
   const reordered = new Blob([header, second, first, third]);
   await assert.rejects(() => decryptVideo(reordered, key), { name: 'OperationError' });
 });
@@ -79,4 +79,22 @@ test('legacy VLT1 files remain readable', async () => {
   const decrypted = await decryptVideo(legacy, key, 'video/quicktime');
   bytesEqual(new Uint8Array(await decrypted.arrayBuffer()), original);
   assert.equal(decrypted.type, 'video/quicktime');
+});
+
+test('VLT2 assigns distinct random nonces to files and encrypted records', async () => {
+  const key = await makeKey();
+  const original = new Uint8Array(150_000).fill(17);
+  const first = await encryptVideo(new Blob([original]), key, { chunkSize: 64 * 1024 });
+  const second = await encryptVideo(new Blob([original]), key, { chunkSize: 64 * 1024 });
+  const firstBytes = new Uint8Array(await first.arrayBuffer());
+  const secondBytes = new Uint8Array(await second.arrayBuffer());
+  assert.notDeepEqual(Array.from(firstBytes.slice(20, 32)), Array.from(secondBytes.slice(20, 32)));
+  const nonces = [];
+  const chunkSize = 64 * 1024;
+  const count = 3;
+  for (let index = 0; index < count; index++) {
+    const start = 32 + index * (chunkSize + 28);
+    nonces.push(Array.from(firstBytes.slice(start, start + 12)).join(','));
+  }
+  assert.equal(new Set(nonces).size, nonces.length);
 });
