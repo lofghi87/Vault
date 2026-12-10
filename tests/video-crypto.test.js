@@ -14,9 +14,9 @@ test('VLT2 encrypts and decrypts files in authenticated chunks', async () => {
   const key = await makeKey();
   const original = Uint8Array.from({ length: 170_123 }, (_, index) => (index * 37) % 256);
   const encrypted = await encryptVideo(new Blob([original]), key, { chunkSize: 64 * 1024 });
-  const header = new Uint8Array(await encrypted.slice(0, 20).arrayBuffer());
+  const header = new Uint8Array(await encrypted.slice(0, 32).arrayBuffer());
   assert.equal(isVlt2Header(header), true);
-  assert.equal(encrypted.size, 20 + original.length + 3 * 28);
+  assert.equal(encrypted.size, 32 + original.length + 3 * 28);
   const decrypted = await decryptVideo(encrypted, key, 'video/mp4');
   bytesEqual(new Uint8Array(await decrypted.arrayBuffer()), original);
   assert.equal(decrypted.type, 'video/mp4');
@@ -35,7 +35,7 @@ test('VLT2 can be decrypted through exact byte ranges without loading the comple
   bytesEqual(new Uint8Array(await decrypted.arrayBuffer()), original);
   assert.equal(decrypted.type, 'video/webm');
   assert.equal(calls.length, 4); // Header plus three independent authenticated chunks.
-  assert.deepEqual(calls[0], [0, 19]);
+  assert.deepEqual(calls[0], [0, 31]);
 });
 
 test('VLT2 rejects modified ciphertext and modified headers', async () => {
@@ -53,7 +53,7 @@ test('VLT2 rejects modified ciphertext and modified headers', async () => {
 test('VLT2 detects reordered chunk records through authenticated chunk indexes', async () => {
   const key = await makeKey();
   const encrypted = await encryptVideo(new Blob([new Uint8Array(140_000).fill(9)]), key, { chunkSize: 64 * 1024 });
-  const header = encrypted.slice(0, 20);
+  const header = encrypted.slice(0, 32);
   const recordSize = 64 * 1024 + 28;
   const first = encrypted.slice(20, 20 + recordSize);
   const second = encrypted.slice(20 + recordSize, 20 + 2 * recordSize);
