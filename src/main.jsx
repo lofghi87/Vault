@@ -1273,8 +1273,8 @@ function App() {
     const recoveryWarnings = [];
     let completed = 0;
     let nextIndex = 0;
-    // I video vengono letti interamente in memoria durante la cifratura. Su iPhone/iPad, due video grandi in parallelo possono saturare la memoria e interrompere gli altri caricamenti su Drive.
-    // La coda sequenziale riduce il picco di memoria e mantiene comunque il caricamento multiplo.
+    // VLT2 cifra il file in blocchi con concorrenza limitata. Manteniamo comunque
+    // un upload alla volta per evitare picchi di memoria sui dispositivi mobili.
     const concurrency = 1;
 
     async function uploadOne(file, index) {
