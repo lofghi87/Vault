@@ -27,7 +27,7 @@ function getDriveName(value) {
 
 async function streamGoogleDownload(res, accessToken, fileId, rangeHeader, fileSize) {
   if (rangeHeader) {
-    const match = rangeHeader.match(/^bytes=(\\d+)-(\\d+)$/);
+    const match = rangeHeader.match(/^bytes=(\d+)-(\d+)$/);
     if (!match) return send(res, 416, { error: 'Intervallo di download non valido.' });
     const start = Number(match[1]);
     const end = Number(match[2]);
