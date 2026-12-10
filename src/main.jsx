@@ -2427,11 +2427,11 @@ function App() {
                   </div>
                   <div className="overview-free-space"><span>Spazio disponibile</span><strong>{formatSize(Math.max(0, backblazeLimitBytes - backblazeUsedBytes))}</strong></div>
                   <p className="overview-footnote">Il limite di 10 GB corrisponde allo spazio Backblaze disponibile per il proprietario di Vault. Il conteggio include anche le copie temporanee dei link.</p>
-                  <a className="overview-refresh-btn" href="https://secure.backblaze.com/b2_buckets.htm" target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri Backblaze</a>
                 </>
               ) : (
                 <div className="overview-unavailable"><AlertCircle size={17}/><span>Non riesco a leggere la quota Backblaze in questo momento. Aggiorna i dati per riprovare.</span></div>
               )}
+              <a className="overview-refresh-btn" href="https://secure.backblaze.com/b2_buckets.htm" target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri Backblaze</a>
             </article>
 
             <article className="overview-card">
@@ -2464,7 +2464,6 @@ function App() {
                   </div>
                   {driveLimitBytes != null && <div className="overview-free-space"><span>Spazio disponibile nell’account</span><strong>{formatSize(Math.max(0, driveLimitBytes - driveTotalUsedBytes))}</strong></div>}
                   <p className="overview-footnote">La quota totale Google può essere condivisa tra Drive, Gmail e Google Foto. La suddivisione dei file Drive viene mostrata solo quando Google restituisce il relativo dato.</p>
-                  {googleAccounts[0]?.folderId && <a className="overview-refresh-btn" href={'https://drive.google.com/drive/folders/' + encodeURIComponent(googleAccounts[0].folderId)} target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri cartella video su Drive</a>}
                 </>
               ) : googleAccounts.length ? (
                 <div className="overview-unavailable"><AlertCircle size={17}/><span>{googleAccounts[0]?.quotaError || googleDriveError || 'I dati di Google Drive non sono al momento disponibili.'}</span></div>
@@ -2476,6 +2475,7 @@ function App() {
               )}
               {googleAccounts.length > 1 && <p className="overview-warning-note">Sono presenti più account collegati da una configurazione precedente. Per mantenere l’archivio semplice, conserva un solo account e scollega gli altri dalle impostazioni.</p>}
               {googleDriveError && <p className="overview-warning-note">{googleDriveError}</p>}
+              {googleAccounts[0]?.folderId && <a className="overview-refresh-btn" href={'https://drive.google.com/drive/folders/' + encodeURIComponent(googleAccounts[0].folderId)} target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri cartella video su Drive</a>}
             </article>
           </div>
 
