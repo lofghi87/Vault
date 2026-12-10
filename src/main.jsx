@@ -51,7 +51,31 @@ async function b2DownloadReader(session, path) {
   };
   return { readRange, readAll };
 }
-async function b2Upload(session,path,blob){ const r=await b2Request(session,{action:'uploadUrl',path,size:blob.size}); const response=await fetch(r.url,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob}); if(!response.ok) throw new Error('Caricamento Backblaze non riuscito (HTTP '+response.status+').'); const v=await b2Request(session,{action:'verify',path,expectedSize:blob.size}); if(Number(v.data?.size)!==blob.size) throw new Error('Verifica dimensionale Backblaze non riuscita.'); }
+async function b2Upload(session, path, blob) {
+  let stage = 'preparazione del caricamento';
+  const startedAt = Date.now();
+  try {
+    const signed = await b2Request(session, { action: 'uploadUrl', path, size: blob.size });
+    stage = 'trasferimento dei byte';
+    const response = await fetch(signed.url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: blob,
+    });
+    if (!response.ok) throw new Error('Backblaze ha rifiutato il trasferimento (HTTP ' + response.status + ').');
+    stage = 'verifica remota del file';
+    const verified = await b2Request(session, { action: 'verify', path, expectedSize: blob.size });
+    if (Number(verified.data?.size) !== blob.size) throw new Error('La dimensione verificata non coincide con quella caricata.');
+  } catch (error) {
+    console.error('[Vault B2 upload]', {
+      stage,
+      durationMs: Date.now() - startedAt,
+      errorName: error?.name || 'Error',
+      message: error?.message || 'Errore non specificato',
+    });
+    throw new Error('Backblaze (' + stage + '): ' + (error?.message || 'errore non specificato'));
+  }
+}
 async function b2Delete(session,paths){ if(paths?.length) await b2Request(session,{action:'delete',paths}); }
 async function b2DeleteShareCopies(session, paths) {
   if (!paths?.length) return;
@@ -138,11 +162,12 @@ async function googleDownloadReader(session, accountId, fileId) {
     if (range && response.status !== 206) {
       throw new Error('Google Drive non ha restituito l’intervallo richiesto.');
     }
+    if (!range) return response.blob();
     const bytes = new Uint8Array(await response.arrayBuffer());
-    if (range && bytes.length !== range.end - range.start + 1) {
+    if (bytes.length !== range.end - range.start + 1) {
       throw new Error('Il blocco scaricato da Google Drive è incompleto.');
     }
-    return range ? bytes : new Blob([bytes], { type: 'application/octet-stream' });
+    return bytes;
   };
   return {
     size: Number(created.size),
