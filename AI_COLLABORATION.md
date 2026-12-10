@@ -93,3 +93,14 @@ Modifiche proposte su `fix/share-upload-safari-reliability`:
 La firma della dimensione `Content-Length`, la verifica server-side delle dimensioni, la cifratura AES-GCM, le chiavi indipendenti, i token, la scadenza e la revoca delle condivisioni restano invariate. Nessun oggetto B2 viene spostato o eliminato da questa modifica. CORS non viene ampliato automaticamente e il bucket resta privato.
 
 Verifica richiesta: test automatici e build Vercel Preview; dopo il deploy serve una prova reale da Safari/iPhone, perché il browser e il bucket B2 non possono essere simulati integralmente nei test unitari.
+
+
+### ChatGPT — 2026-12-10 — Correzione RLS per il nuovo percorso delle condivisioni
+
+Errore segnalato da iPhone durante la creazione link: `new row violates row-level security policy for table "vault_shares"`.
+
+Causa individuata: la policy owner-only della migrazione `20261209105350_owner_only_and_share_tokens.sql` accettava esclusivamente `<owner>/_shares/%`, mentre il codice corrente crea copie in `<owner>/shares/<shareId>/video.vlt`. Il controllo `WITH CHECK` rifiutava quindi l'INSERT in `vault_shares` dopo il caricamento della copia cifrata.
+
+Correzione: nuova migrazione `20261210133000_allow_current_share_storage_prefix.sql` che ricrea la stessa policy owner-only, consentendo il prefisso corrente `shares/` e mantenendo `_shares/` per compatibilità con i record legacy. Non modifica ruoli, proprietario autorizzato, token, cifratura, scadenze o permessi di accesso dei destinatari.
+
+La migrazione SQL deve essere applicata al progetto Supabase collegato prima che l'errore scompaia in produzione.
