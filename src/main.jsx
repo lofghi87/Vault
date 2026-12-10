@@ -628,10 +628,6 @@ function App() {
   const [securityLoading, setSecurityLoading] = useState(false);
   const [activity, setActivity] = useState([]);
   const [shares, setShares] = useState([]);
-  const [b2AuditOpen, setB2AuditOpen] = useState(false);
-  const [b2AuditBusy, setB2AuditBusy] = useState(false);
-  const [b2Audit, setB2Audit] = useState(null);
-  const [b2AuditError, setB2AuditError] = useState('');
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const notifiedShareIds = useRef(new Set());
@@ -2358,43 +2354,6 @@ function App() {
   }, [session?.user?.id, vaultKey, loadingVideos, dataUpdatedAt, loadedVaultKey, incomingShare, openingVideoId, shareBusy, uploading, rotationBusy, integrityChecking, trashActionId, renameBusy]);
 
 
-  const runBackblazeAudit = useCallback(async () => {
-    if (!session?.access_token || session.user?.id !== OWNER_USER_ID) {
-      setB2AuditError('Accesso riservato al proprietario. Accedi nuovamente.');
-      return;
-    }
-    setB2AuditBusy(true);
-    setB2AuditError('');
-    setB2Audit(null);
-    try {
-      const versions = [];
-      const deleteMarkers = [];
-      let keyMarker = null;
-      let versionIdMarker = null;
-      let pages = 0;
-      do {
-        const result = await b2Request(session, {
-          action: 'auditVersions',
-          limit: 1000,
-          ...(keyMarker ? { keyMarker } : {}),
-          ...(versionIdMarker ? { versionIdMarker } : {}),
-        });
-        versions.push(...(result.data?.versions || []));
-        deleteMarkers.push(...(result.data?.deleteMarkers || []));
-        pages += 1;
-        keyMarker = result.pagination?.isTruncated ? result.pagination.nextKeyMarker : null;
-        versionIdMarker = result.pagination?.isTruncated ? result.pagination.nextVersionIdMarker : null;
-        if (result.pagination?.isTruncated && !keyMarker) {
-          throw new Error('Backblaze ha restituito una pagina incompleta senza cursore valido.');
-        }
-      } while (keyMarker);
-      setB2Audit({ versions, deleteMarkers, pages, completedAt: new Date().toISOString() });
-    } catch (auditError) {
-      setB2AuditError(auditError?.message || 'Inventario Backblaze non riuscito.');
-    } finally {
-      setB2AuditBusy(false);
-    }
-  }, [session]);
 
   if (incomingShare) return (
     <main className="auth-page incoming-share-page">
@@ -2676,55 +2635,8 @@ function App() {
       <footer className="dash-footer"><span><ShieldCheck size={14}/> I video sono cifrati sul dispositivo prima del salvataggio nella destinazione scelta.</span><span>VAULT · CLIENT-SIDE ENCRYPTION</span></footer>
 
 
-      {b2AuditOpen && <div className="modal-backdrop" onClick={() => !b2AuditBusy && setB2AuditOpen(false)}><div className="share-modal settings-detail-modal" onClick={e => e.stopPropagation()}>
-        <button className="modal-close" type="button" disabled={b2AuditBusy} onClick={() => setB2AuditOpen(false)}><X size={18}/></button>
-        <div className="modal-icon"><HardDrive size={21}/></div>
-        <div className="section-kicker">CONTROLLO SOLA LETTURA</div>
-        <h2>Inventario Backblaze</h2>
-        <p>Legge tutte le versioni e i marker del bucket. Non modifica né elimina alcun file.</p>
-        <button className="primary-btn copy-btn" type="button" onClick={runBackblazeAudit} disabled={b2AuditBusy}>
-          {b2AuditBusy ? <><LoaderCircle className="spin" size={17}/> Analisi in corso…</> : <><RefreshCw size={17}/> {b2Audit ? 'Aggiorna inventario' : 'Analizza versioni Backblaze'}</>}
-        </button>
-        {b2AuditError && <div className="security-empty" role="alert">{b2AuditError}</div>}
-        {b2AuditBusy && <div className="incoming-share-status"><LoaderCircle className="spin" size={16}/> Lettura paginata dello storage…</div>}
-        {b2Audit && (() => {
-          const grouped = new Map();
-          for (const item of b2Audit.versions) {
-            if (!grouped.has(item.key)) grouped.set(item.key, { key: item.key, versions: [], markers: [] });
-            grouped.get(item.key).versions.push(item);
-          }
-          for (const item of b2Audit.deleteMarkers) {
-            if (!grouped.has(item.key)) grouped.set(item.key, { key: item.key, versions: [], markers: [] });
-            grouped.get(item.key).markers.push(item);
-          }
-          const rows = [...grouped.values()].map(group => {
-            const latestMarker = group.markers.some(item => item.isLatest);
-            const oldVersions = group.versions.filter(item => !item.isLatest);
-            const oldBytes = oldVersions.reduce((sum, item) => sum + Number(item.size || 0), 0);
-            return { ...group, latestMarker, oldVersions, oldBytes };
-          }).sort((a,b) => b.oldBytes - a.oldBytes);
-          const oldCount = rows.reduce((sum,row) => sum + row.oldVersions.length,0);
-          const oldBytes = rows.reduce((sum,row) => sum + row.oldBytes,0);
-          const markerCount = b2Audit.deleteMarkers.length;
-          return <div className="security-section" style={{marginTop:18}}>
-            <div className="overview-usage-number"><strong>{rows.length}</strong><span>percorsi · {b2Audit.pages} pagine lette</span></div>
-            <div className="overview-usage-number"><strong>{oldCount}</strong><span>versioni non correnti · {formatSize(oldBytes)}</span></div>
-            <div className="overview-usage-number"><strong>{markerCount}</strong><span>delete marker</span></div>
-            <p className="account-hint">Completato il {new Date(b2Audit.completedAt).toLocaleString('it-IT')}. Le versioni non correnti possono appartenere a video ancora presenti: non sono automaticamente file eliminati.</p>
-            <div className="security-list">
-              {rows.slice(0,100).map(row => <div className="security-row" key={row.key}>
-                <div className="security-row-main">
-                  <b>{row.key}</b>
-                  <span>{row.oldVersions.length} versioni precedenti · {formatSize(row.oldBytes)}{row.latestMarker ? ' · ultima operazione: eliminazione' : ''}{row.markers.length ? ' · ' + row.markers.length + ' marker' : ''}</span>
-                </div>
-              </div>)}
-            </div>
-            {rows.length > 100 && <p className="account-hint">Mostrati i primi 100 percorsi per spazio occupato; l’inventario completo è stato letto.</p>}
-          </div>;
-        })()}
-      </div></div>}
 
-      {settingsHubOpen && <div className="modal-backdrop" onClick={() => setSettingsHubOpen(false)}><div className="share-modal settings-hub-modal" onClick={e => e.stopPropagation()}><button className="modal-close" type="button" onClick={() => setSettingsHubOpen(false)}><X size={18}/></button><div className="modal-icon"><Settings size={21}/></div><div className="section-kicker">CENTRO DI CONTROLLO</div><h2>Impostazioni</h2><p>Tutte le opzioni di Vault raccolte in un unico posto.</p><div className="settings-menu-list"><button className="settings-menu-item" type="button" onClick={() => {setSettingsHubOpen(false);setStorageOpen(true);}}><span className="settings-menu-icon"><HardDrive size={18}/></span><span><b>Archiviazione</b><small>Destinazione dei video e account Google collegati</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {setSettingsHubOpen(false);setB2AuditError('');setB2AuditOpen(true);}}><span className="settings-menu-icon"><HardDrive size={18}/></span><span><b>Inventario Backblaze</b><small>Versioni precedenti e file ancora archiviati · sola lettura</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {setAccountName(session.user.user_metadata?.display_name || '');setAccountEmail(session.user.email || '');setError('');setMessage('');setSettingsHubOpen(false);setAccountOpen(true);}}><span className="settings-menu-icon"><UserRound size={18}/></span><span><b>Account</b><small>Profilo, email e password</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {setError('');setMessage('');setSettingsHubOpen(false);setSecurityOpen(true);loadSecurityData();}}><span className="settings-menu-icon"><ShieldCheck size={18}/></span><span><b>Sicurezza e privacy</b><small>Sessioni, notifiche, link e attività</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {if (integrityChecking) {setMessage('Attendi il termine del controllo di integrità.'); return;} setError('');setMessage('');setSettingsHubOpen(false);setSettingsOpen(true);}}><span className="settings-menu-icon"><KeyRound size={18}/></span><span><b>Frase segreta Vault</b><small>Modifica la frase e ricifra l'archivio</small></span><ArrowUpRight size={16}/></button></div></div></div>}
+      {settingsHubOpen && <div className="modal-backdrop" onClick={() => setSettingsHubOpen(false)}><div className="share-modal settings-hub-modal" onClick={e => e.stopPropagation()}><button className="modal-close" type="button" onClick={() => setSettingsHubOpen(false)}><X size={18}/></button><div className="modal-icon"><Settings size={21}/></div><div className="section-kicker">CENTRO DI CONTROLLO</div><h2>Impostazioni</h2><p>Tutte le opzioni di Vault raccolte in un unico posto.</p><div className="settings-menu-list"><button className="settings-menu-item" type="button" onClick={() => {setSettingsHubOpen(false);setStorageOpen(true);}}><span className="settings-menu-icon"><HardDrive size={18}/></span><span><b>Archiviazione</b><small>Destinazione dei video e account Google collegati</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {setAccountName(session.user.user_metadata?.display_name || '');setAccountEmail(session.user.email || '');setError('');setMessage('');setSettingsHubOpen(false);setAccountOpen(true);}}><span className="settings-menu-icon"><UserRound size={18}/></span><span><b>Account</b><small>Profilo, email e password</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {setError('');setMessage('');setSettingsHubOpen(false);setSecurityOpen(true);loadSecurityData();}}><span className="settings-menu-icon"><ShieldCheck size={18}/></span><span><b>Sicurezza e privacy</b><small>Sessioni, notifiche, link e attività</small></span><ArrowUpRight size={16}/></button><button className="settings-menu-item" type="button" onClick={() => {if (integrityChecking) {setMessage('Attendi il termine del controllo di integrità.'); return;} setError('');setMessage('');setSettingsHubOpen(false);setSettingsOpen(true);}}><span className="settings-menu-icon"><KeyRound size={18}/></span><span><b>Frase segreta Vault</b><small>Modifica la frase e ricifra l'archivio</small></span><ArrowUpRight size={16}/></button></div></div></div>}
       {storageOpen && <div className="modal-backdrop" onClick={() => {if (!googleConnectBusy && !uploading) {setStorageOpen(false);setSettingsHubOpen(true);}}}><div className="share-modal settings-detail-modal" onClick={e => e.stopPropagation()}><button className="modal-back-btn" type="button" aria-label="Torna alle impostazioni" title="Torna alle impostazioni" disabled={googleConnectBusy || uploading} onClick={() => {setStorageOpen(false);setSettingsHubOpen(true);}}><ArrowLeft size={19}/></button><div className="modal-icon"><HardDrive size={21}/></div><div className="section-kicker">IMPOSTAZIONI DI ARCHIVIAZIONE</div><h2>Destinazione dei video</h2><p>Scegli dove salvare i prossimi video e gestisci gli account collegati.</p>
       <section className="storage-panel">
         <div className="storage-panel-head">
