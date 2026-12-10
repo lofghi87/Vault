@@ -35,23 +35,38 @@ async function b2ListAll(session) {
   } while (continuationToken);
   return all;
 }
-async function b2Download(session,path){ const r=await b2Request(session,{action:'downloadUrl',path}); const response=await fetch(r.url); if(!response.ok) throw new Error('Download Backblaze non riuscito (HTTP '+response.status+').'); return response.blob(); }
+async function b2DownloadRequest(session, path, range) {
+  if (!session?.access_token) throw new Error('Sessione non valida: accedi di nuovo.');
+  const response = await fetch('/api/storage', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + session.access_token,
+      'Content-Type': 'application/json',
+      ...(range ? { Range: range } : {}),
+    },
+    body: JSON.stringify({ action: 'download', path }),
+    cache: 'no-store',
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || 'Download Backblaze non riuscito (HTTP ' + response.status + ').');
+  }
+  return response;
+}
+async function b2Download(session, path) {
+  const response = await b2DownloadRequest(session, path);
+  return response.blob();
+}
 async function b2DownloadReader(session, path) {
-  const result = await b2Request(session, { action: 'downloadUrl', path });
   const readRange = async (start, end) => {
-    const response = await fetch(result.url, {
-      headers: { Range: 'bytes=' + start + '-' + end },
-      cache: 'no-store',
-    });
-    if (!response.ok) throw new Error('Download parziale Backblaze non riuscito (HTTP ' + response.status + ').');
+    const response = await b2DownloadRequest(session, path, 'bytes=' + start + '-' + end);
     if (response.status !== 206) throw new Error('Backblaze non ha restituito l’intervallo richiesto.');
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.length !== end - start + 1) throw new Error('Il blocco scaricato da Backblaze è incompleto.');
     return bytes;
   };
   const readAll = async () => {
-    const response = await fetch(result.url, { cache: 'no-store' });
-    if (!response.ok) throw new Error('Download Backblaze non riuscito (HTTP ' + response.status + ').');
+    const response = await b2DownloadRequest(session, path);
     return response.blob();
   };
   return { readRange, readAll };
