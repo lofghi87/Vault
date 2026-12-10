@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { webcrypto } from 'node:crypto';
 import { decryptVideo, decryptVideoFromRange, encryptVideo, isVlt2Header } from '../lib/video-crypto.js';
-
-globalThis.crypto = webcrypto;
 
 async function makeKey() {
   return crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
