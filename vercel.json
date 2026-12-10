@@ -31,5 +31,13 @@
         }
       ]
     }
-  ]
+  ],
+  "schedules": {
+    "vault-share-expiry-cleanup": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cleanup-shares",
+      "requestMethod": "GET",
+      "timezone": "UTC"
+    }
+  }
 }
