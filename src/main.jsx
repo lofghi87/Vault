@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash2, LogOut, Eye, EyeOff, Copy, Check, X, Play, Clock3, HardDrive, LoaderCircle, KeyRound, Mail, ArrowUpRight, ArrowLeft, AlertCircle, Pencil, Maximize2, Download, UserRound, Activity, Smartphone, Settings, RefreshCw } from 'lucide-react';
 import './styles.css';
 import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from '../lib/video-crypto.js';
+import { putBlobWithProgress } from '../lib/b2-upload.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -51,28 +52,91 @@ async function b2DownloadReader(session, path) {
   };
   return { readRange, readAll };
 }
-async function b2Upload(session, path, blob) {
+async function verifyB2Upload(session, path, expectedSize) {
+  try {
+    const verified = await b2Request(session, { action: 'verify', path, expectedSize });
+    return Number(verified.data?.size) === expectedSize;
+  } catch (error) {
+    // A missing object or a wrong-sized object is safe to retry: the API
+    // returns 404 for missing objects and removes wrong-sized objects with 422.
+    if (/HTTP (?:404|422)\\b/.test(error?.message || '')) return false;
+    throw error;
+  }
+}
+
+async function b2Upload(session, path, blob, options = {}) {
   let stage = 'preparazione del caricamento';
   const startedAt = Date.now();
+  const maxAttempts = 2;
+  let lastProgress = 0;
+
   try {
-    const signed = await b2Request(session, { action: 'uploadUrl', path, size: blob.size });
-    stage = 'trasferimento dei byte';
-    const response = await fetch(signed.url, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: blob,
-    });
-    if (!response.ok) throw new Error('Backblaze ha rifiutato il trasferimento (HTTP ' + response.status + ').');
-    stage = 'verifica remota del file';
-    const verified = await b2Request(session, { action: 'verify', path, expectedSize: blob.size });
-    if (Number(verified.data?.size) !== blob.size) throw new Error('La dimensione verificata non coincide con quella caricata.');
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      // Safari may report a failed PUT even after B2 has stored the complete
+      // object. Check the object before asking for another signed URL.
+      if (attempt > 1) {
+        stage = 'verifica di un eventuale caricamento già completato';
+        if (await verifyB2Upload(session, path, blob.size)) {
+          options.onProgress?.({ loaded: blob.size, total: blob.size, percent: 100, attempt, maxAttempts, recovered: true });
+          return;
+        }
+      }
+
+      try {
+        stage = 'preparazione del caricamento';
+        const signed = await b2Request(session, { action: 'uploadUrl', path, size: blob.size });
+        stage = 'trasferimento dei byte';
+        await putBlobWithProgress(signed.url, blob, {
+          onProgress: progress => {
+            lastProgress = progress.percent;
+            options.onProgress?.({ ...progress, attempt, maxAttempts });
+          },
+        });
+
+        stage = 'verifica remota del file';
+        const verified = await b2Request(session, { action: 'verify', path, expectedSize: blob.size });
+        if (Number(verified.data?.size) !== blob.size) {
+          throw new Error('La dimensione verificata non coincide con quella caricata.');
+        }
+        options.onProgress?.({ loaded: blob.size, total: blob.size, percent: 100, attempt, maxAttempts });
+        return;
+      } catch (error) {
+        const retryable = Boolean(error?.isNetworkError) || Number(error?.status) >= 500;
+        const uploadWasInterrupted = stage === 'trasferimento dei byte';
+
+        if (uploadWasInterrupted) {
+          stage = 'verifica dopo un’interruzione del trasferimento';
+          try {
+            if (await verifyB2Upload(session, path, blob.size)) {
+              options.onProgress?.({ loaded: blob.size, total: blob.size, percent: 100, attempt, maxAttempts, recovered: true });
+              return;
+            }
+          } catch (verificationError) {
+            if (attempt >= maxAttempts || !(verificationError?.isNetworkError || Number(verificationError?.status) >= 500)) {
+              throw new Error((error?.message || 'Trasferimento non completato.') + ' Verifica Backblaze non riuscita: ' + (verificationError?.message || 'errore sconosciuto'));
+            }
+          }
+        }
+
+        if (attempt < maxAttempts && retryable) continue;
+        throw error;
+      }
+    }
+
+    throw new Error('Caricamento non completato dopo i tentativi disponibili.');
   } catch (error) {
     console.error('[Vault B2 upload]', {
       stage,
       durationMs: Date.now() - startedAt,
+      progressPercent: lastProgress,
       errorName: error?.name || 'Error',
+      errorStatus: Number(error?.status) || null,
+      networkError: Boolean(error?.isNetworkError),
       message: error?.message || 'Errore non specificato',
     });
+    if (error?.isNetworkError) {
+      throw new Error('Backblaze (trasferimento dei byte): connessione interrotta o richiesta bloccata dal browser. Il file è stato ricontrollato sul server prima di interrompere la procedura. Se ricapita, verifica le regole CORS S3 per PUT e Content-Type.');
+    }
     throw new Error('Backblaze (' + stage + '): ' + (error?.message || 'errore non specificato'));
   }
 }
@@ -609,6 +673,8 @@ function App() {
   const [renameBusy, setRenameBusy] = useState(false);
   const [openingVideoId, setOpeningVideoId] = useState(null);
   const [shareBusy, setShareBusy] = useState(false);
+  const [shareStage, setShareStage] = useState('');
+  const [shareProgress, setShareProgress] = useState(null);
   const [shareDuration, setShareDuration] = useState('3600');
   const [copyFile, setCopyFile] = useState(null);
   const [incomingShare] = useState(() => parseIncomingShare());
@@ -1666,6 +1732,8 @@ function App() {
     setCopied(false);
     setCopyFile(null);
     setShareBusy(false);
+    setShareStage('');
+    setShareProgress(null);
     setShareDuration('3600');
   }
 
@@ -1673,6 +1741,8 @@ function App() {
     if (integrityChecking || trashActionId || !shareItem || !session?.user?.id) return;
     setShareBusy(true);
     setError('');
+    setShareStage('Preparazione della condivisione…');
+    setShareProgress(null);
     let sharePath = '';
     let shareRecordId = '';
     try {
@@ -1682,17 +1752,33 @@ function App() {
       const shareToken = bytesToBase64(tokenBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
       const tokenDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shareToken)));
       const tokenHash = Array.from(tokenDigest, byte => byte.toString(16).padStart(2, '0')).join('');
-      const sourceBlob = shareItem.provider === 'google'
+      setShareStage('Lettura del video originale…');
+      let sourceBlob = shareItem.provider === 'google'
         ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
         : await b2Download(session, shareItem.path);
       let plainVideo = sourceBlob;
       if (shareItem.encrypted) {
         if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
+        setShareStage('Decifratura locale del video…');
         plainVideo = await decryptVideo(sourceBlob, vaultKey, shareItem.mime || 'video/mp4');
       }
       const shareKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+      setShareStage('Creazione della copia cifrata indipendente…');
       const encryptedShareCopy = await encryptVideo(plainVideo, shareKey);
-      await b2Upload(session, sharePath, encryptedShareCopy);
+      // Release references to the original and plaintext blobs before uploading
+      // the independent encrypted copy, reducing peak memory pressure on iOS.
+      sourceBlob = null;
+      plainVideo = null;
+      setShareStage('Caricamento della copia cifrata su Backblaze…');
+      await b2Upload(session, sharePath, encryptedShareCopy, {
+        onProgress: progress => {
+          setShareProgress(progress.percent);
+          setShareStage(progress.attempt > 1
+            ? 'Nuovo tentativo di caricamento (' + progress.attempt + '/' + progress.maxAttempts + ')…'
+            : 'Caricamento della copia cifrata su Backblaze…');
+        },
+      });
+      setShareStage('Copia caricata e verificata. Creazione del link…');
       const expiresAt = expiresInSeconds ? new Date(Date.now() + expiresInSeconds * 1000).toISOString() : null;
       const { data: shareRecord, error: recordError } = await supabase.from('vault_shares').insert({
         user_id: session.user.id, original_path: shareItem.path, storage_path: sharePath,
@@ -1721,6 +1807,8 @@ function App() {
       setError('Non sono riuscito a creare il link: ' + (e.message || 'errore sconosciuto'));
     } finally {
       setShareBusy(false);
+      setShareStage('');
+      setShareProgress(null);
     }
   }
 
@@ -2688,7 +2776,7 @@ function App() {
       {trashOpen && <div className="modal-backdrop" onClick={() => !trashActionId && setTrashOpen(false)}><div className="share-modal trash-modal" onClick={e => e.stopPropagation()}><button className="modal-close" disabled={Boolean(trashActionId)} onClick={() => setTrashOpen(false)}><X size={18}/></button><div className="modal-icon"><Trash2 size={21}/></div><div className="section-kicker">RECUPERO DEI CONTENUTI</div><h2>Cestino</h2><p>I video qui restano nel provider cloud e continuano a occupare spazio. Non vengono eliminati automaticamente: puoi ripristinarli oppure eliminarli definitivamente quando decidi tu.</p>{trashedVideos.length === 0 ? <div className="security-empty">Il cestino è vuoto.</div> : <><div className="trash-bulk-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={restoreAllTrashedVideos}>{trashActionId === 'bulk-restore' ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Recupera tutto</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={emptyTrash}>{trashActionId === 'bulk-empty' ? <LoaderCircle className="spin" size={14}/> : <Trash2 size={14}/>} Svuota cestino</button></div>{trashBulkProgress && <div className="incoming-share-status"><LoaderCircle className="spin" size={16}/>{trashBulkProgress}</div>}<div className="trash-list">{trashedVideos.map(item => <div className="trash-row" key={item.id}><div className="trash-row-copy"><b>{item.displayName || getDisplayName(item.name)}</b><span>{item.providerLabel} · {formatSize(item.size)} · nel cestino dal {new Date(item.trashedAt).toLocaleDateString('it-IT')}</span></div><div className="trash-row-actions"><button type="button" className="trash-restore-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => restoreVideo(item)}>{trashActionId === item.id ? <LoaderCircle className="spin" size={14}/> : <RefreshCw size={14}/>} Ripristina</button><button type="button" className="trash-permanent-btn" disabled={Boolean(trashActionId) || integrityChecking} onClick={() => permanentlyDeleteVideo(item)}><Trash2 size={14}/> Elimina</button></div></div>)}</div></>}</div></div>}
       {previewUrl && <div className="modal-backdrop" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><div className="share-modal video-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {URL.revokeObjectURL(previewUrl);setPreviewUrl('');setPreviewName('');}}><X size={18}/></button><div className="section-kicker">DECIFRATO SOLO IN MEMORIA</div><h2>{previewName}</h2><div className="video-player-wrap"><video ref={videoElementRef} src={previewUrl} controls autoPlay playsInline style={{width:'100%',maxHeight:'60vh',marginTop:16,background:'#000'}}/>{!isAppleVideoDevice() && <button className="fullscreen-btn" onClick={requestVideoFullscreen}><Maximize2 size={17}/> Schermo intero</button>}</div></div></div>}
       {renameItem && <div className="modal-backdrop" onClick={() => !renameBusy && setRenameItem(null)}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => !renameBusy && setRenameItem(null)}><X size={18}/></button><div className="modal-icon"><Pencil size={21}/></div><div className="section-kicker">MODIFICA VIDEO</div><h2>Rinomina video</h2><p>Modifica il nome con cui compare nella tua libreria. Il contenuto cifrato non viene modificato.</p><form onSubmit={saveRename}><input className="rename-input" value={renameValue} onChange={e => setRenameValue(e.target.value)} maxLength={100} autoFocus placeholder="Nome del video"/><button className="primary-btn copy-btn" disabled={renameBusy}>{renameBusy ? <LoaderCircle className="spin" size={17}/> : <Check size={17}/>} Salva nome</button></form></div></div>}
-      {shareItem && <div className="modal-backdrop" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><X size={18}/></button><div className="modal-icon"><Share2 size={21}/></div><div className="section-kicker">CONDIVISIONE SICURA</div><h2>Condividi questo video</h2><p>Crea un link di sola visualizzazione per questo video. Puoi scegliere una scadenza oppure mantenerlo attivo fino alla revoca.</p><div className="share-file"><Film size={17}/><span>{shareItem.displayName || getDisplayName(shareItem.name)}</span></div><label className="share-duration-label">Validità del link</label><select className="share-duration-select" value={shareDuration} onChange={e => setShareDuration(e.target.value)} disabled={shareBusy}><option value="3600">1 ora</option><option value="86400">24 ore</option><option value="604800">7 giorni</option><option value="permanent">Senza scadenza · fino alla revoca</option></select><button className="secondary-share-btn" disabled={shareBusy} onClick={() => createShareLink(shareDuration === 'permanent' ? null : Number(shareDuration))}>{shareBusy && !copyFile ? <LoaderCircle className="spin" size={16}/> : shareDuration === 'permanent' ? <ShieldCheck size={16}/> : <Clock3 size={16}/>} {shareDuration === 'permanent' ? 'Crea link permanente' : 'Crea link temporaneo'}</button>{shareUrl && <><div className="share-link">{shareUrl}</div><button className="primary-btn copy-btn" onClick={copyShare}>{copied ? <><Check size={17}/> Link copiato</> : <><Copy size={17}/> Copia link</>}</button></>}<div className="share-divider">OPPURE</div><button className="primary-btn copy-btn" disabled={shareBusy} onClick={copyFile ? sendPreparedCopy : prepareCopy}>{shareBusy ? <><LoaderCircle className="spin" size={17}/> Preparo la copia…</> : copyFile ? <><Share2 size={17}/> Invia la copia</> : <><Download size={17}/> Prepara una copia da inviare</>}</button><div className="expiry-note"><ShieldCheck size={14}/> I link permettono soltanto la visualizzazione del singolo video. Puoi revocarli in qualsiasi momento; le copie già scaricate non possono essere richiamate.</div></div></div>}
+      {shareItem && <div className="modal-backdrop" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><div className="share-modal" onClick={e => e.stopPropagation()}><button className="modal-close" onClick={() => {setShareItem(null);setShareUrl('');setCopyFile(null);}}><X size={18}/></button><div className="modal-icon"><Share2 size={21}/></div><div className="section-kicker">CONDIVISIONE SICURA</div><h2>Condividi questo video</h2><p>Crea un link di sola visualizzazione per questo video. Puoi scegliere una scadenza oppure mantenerlo attivo fino alla revoca.</p><div className="share-file"><Film size={17}/><span>{shareItem.displayName || getDisplayName(shareItem.name)}</span></div><label className="share-duration-label">Validità del link</label><select className="share-duration-select" value={shareDuration} onChange={e => setShareDuration(e.target.value)} disabled={shareBusy}><option value="3600">1 ora</option><option value="86400">24 ore</option><option value="604800">7 giorni</option><option value="permanent">Senza scadenza · fino alla revoca</option></select><button className="secondary-share-btn" disabled={shareBusy} onClick={() => createShareLink(shareDuration === 'permanent' ? null : Number(shareDuration))}>{shareBusy && !copyFile ? <LoaderCircle className="spin" size={16}/> : shareDuration === 'permanent' ? <ShieldCheck size={16}/> : <Clock3 size={16}/>} {shareDuration === 'permanent' ? 'Crea link permanente' : 'Crea link temporaneo'}</button>{shareUrl && <><div className="share-link">{shareUrl}</div><button className="primary-btn copy-btn" onClick={copyShare}>{copied ? <><Check size={17}/> Link copiato</> : <><Copy size={17}/> Copia link</>}</button></>}<div className="share-divider">OPPURE</div><button className="primary-btn copy-btn" disabled={shareBusy} onClick={copyFile ? sendPreparedCopy : prepareCopy}>{shareBusy ? <><LoaderCircle className="spin" size={17}/> Preparo la copia…</> : copyFile ? <><Share2 size={17}/> Invia la copia</> : <><Download size={17}/> Prepara una copia da inviare</>}</button>{shareBusy && shareStage && <div className="share-upload-status" aria-live="polite"><span>{shareStage}</span>{shareProgress !== null && <><div className="share-upload-progress" role="progressbar" aria-label="Caricamento della copia condivisa" aria-valuemin={0} aria-valuemax={100} aria-valuenow={shareProgress}><span style={{ width: shareProgress + '%' }}/></div><small>{shareProgress}%</small></>}</div>}<div className="expiry-note"><ShieldCheck size={14}/> I link permettono soltanto la visualizzazione del singolo video. Puoi revocarli in qualsiasi momento; le copie già scaricate non possono essere richiamate.</div></div></div>}
     </main>
   );
 }
