@@ -631,7 +631,27 @@ export default async function handler(req, res) {
 
     return send(res, 400, { error: 'Operazione non riconosciuta.' });
   } catch (error) {
-    console.error('Vault B2 storage error:', error);
+    const code = error?.Code || error?.code || null;
+    const upstreamStatus = error?.$metadata?.httpStatusCode || null;
+    if (code === 'download_cap_exceeded') {
+      console.warn('[Vault B2] download cap exceeded', {
+        requestId: req.headers['x-vercel-id'] || 'unknown',
+        code,
+        upstreamStatus,
+        b2RequestId: error?.$metadata?.requestId || null,
+      });
+      return send(res, 503, {
+        code,
+        error: 'Backblaze ha raggiunto il limite di download o di transazioni di lettura. I video non sono stati modificati: riprova dopo il ripristino del limite oppure controlla Caps & Alerts su Backblaze.',
+      });
+    }
+    console.error('Vault B2 storage error:', {
+      name: error?.name || 'Error',
+      code,
+      upstreamStatus,
+      requestId: error?.$metadata?.requestId || null,
+      message: error?.message || 'Errore sconosciuto',
+    });
     return send(res, 500, { error: error?.message || 'Errore dello storage.' });
   }
 }
