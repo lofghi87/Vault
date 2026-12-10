@@ -527,7 +527,7 @@ export default async function handler(req, res) {
     if (action === 'download') {
       const key = safeKey(body.path, userId);
       const range = typeof req.headers.range === 'string' ? req.headers.range : '';
-      const rangeMatch = range.match(/^bytes=(\\d*)-(\\d*)$/);
+      const rangeMatch = range.match(/^bytes=(\d*)-(\d*)$/);
       if (range && !rangeMatch) return send(res, 416, { error: 'Intervallo di download non valido.' });
       const commandInput = { Bucket: bucket, Key: key };
       if (rangeMatch) {
