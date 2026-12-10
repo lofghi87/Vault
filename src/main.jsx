@@ -59,7 +59,6 @@ async function googleRequest(session, payload) {
 async function googleDownload(session, accountId, fileId, size) {
   const totalSize = Number(size || 0);
   const chunkSize = 8 * 1024 * 1024;
-  const chunks = [];
   const query = new URLSearchParams({ action: 'download', accountId, fileId });
   const downloadChunk = async (start, end, useRange) => {
     const headers = { Authorization: 'Bearer ' + session.access_token };
@@ -80,17 +79,25 @@ async function googleDownload(session, accountId, fileId, size) {
     if (useRange && blob.size !== expected) {
       throw new Error('Il download parziale da Google Drive è incompleto.');
     }
-    chunks.push(blob);
+    return blob;
   };
 
   if (!Number.isSafeInteger(totalSize) || totalSize <= 0 || totalSize <= chunkSize) {
-    await downloadChunk(0, Math.max(0, totalSize - 1), false);
-    return chunks[0];
+    return downloadChunk(0, Math.max(0, totalSize - 1), false);
   }
 
-  for (let start = 0; start < totalSize; start += chunkSize) {
-    const end = Math.min(totalSize - 1, start + chunkSize - 1);
-    await downloadChunk(start, end, true);
+  // Download a gruppi di quattro intervalli indipendenti: riduce la latenza
+  // complessiva senza sovraccaricare Safari o le API di Google Drive.
+  const chunks = new Array(Math.ceil(totalSize / chunkSize));
+  const concurrency = 4;
+  for (let first = 0; first < chunks.length; first += concurrency) {
+    const batch = [];
+    for (let index = first; index < Math.min(chunks.length, first + concurrency); index++) {
+      const start = index * chunkSize;
+      const end = Math.min(totalSize - 1, start + chunkSize - 1);
+      batch.push(downloadChunk(start, end, true).then(blob => { chunks[index] = blob; }));
+    }
+    await Promise.all(batch);
   }
   return new Blob(chunks, { type: 'application/octet-stream' });
 }
@@ -356,9 +363,12 @@ async function loadEncryptedVideoMetadata(userId, paths, key) {
       .eq('user_id', userId)
       .in('storage_path', batch);
     if (error) throw new Error('Non riesco a leggere i metadati cifrati: ' + error.message);
-    for (const row of data || []) {
-      const metadata = await openVideoMetadata(row.encrypted_metadata, key);
-      if (metadata) result.set(row.storage_path, metadata);
+    const opened = await Promise.all((data || []).map(async row => ({
+      path: row.storage_path,
+      metadata: await openVideoMetadata(row.encrypted_metadata, key),
+    })));
+    for (const row of opened) {
+      if (row.metadata) result.set(row.path, row.metadata);
     }
   }
   return result;
@@ -747,10 +757,13 @@ function App() {
       const accountsResult = await googleRequest(session, { action: 'accounts' });
       connectedAccounts = accountsResult.data || [];
       setGoogleDriveError('');
-      for (const account of connectedAccounts) {
-        try {
-          const listResult = await googleRequest(session, { action: 'list', accountId: account.id });
-          const accountFiles = (listResult.data || [])
+      const accountResults = await Promise.all(connectedAccounts.map(async account => {
+        const [listOutcome, quotaOutcome] = await Promise.allSettled([
+          googleRequest(session, { action: 'list', accountId: account.id }),
+          googleRequest(session, { action: 'quota', accountId: account.id }),
+        ]);
+        if (listOutcome.status === 'fulfilled') {
+          const accountFiles = (listOutcome.value.data || [])
             .filter(file => file.name?.endsWith('.vlt'))
             .map(file => ({
               id: 'google-' + account.id + '-' + file.id,
@@ -767,21 +780,24 @@ function App() {
               provider: 'google',
               providerLabel: 'Google Drive · ' + account.email,
             }));
-          driveRows.push(...accountFiles);
-          try {
-            const quota = await googleRequest(session, { action: 'quota', accountId: account.id });
-            driveQuotaResult = quota.data || null;
+          if (quotaOutcome.status === 'fulfilled') {
             account.quotaError = '';
-          } catch (quotaError) {
-            account.quotaError = quotaError.message || 'Autorizzazione aggiuntiva necessaria per leggere lo spazio Drive.';
+            return { account, files: accountFiles, quota: quotaOutcome.value.data || null };
           }
-          account.status = 'connected';
-          account.error = '';
-        } catch (accountError) {
-          account.status = 'error';
-          account.error = accountError.message || 'Ricollega questo account Google.';
-          setGoogleDriveError(accountError.message || 'Un account Google deve essere ricollegato.');
+          account.quotaError = quotaOutcome.reason?.message || 'Autorizzazione aggiuntiva necessaria per leggere lo spazio Drive.';
+          return { account, files: accountFiles, quota: null };
         }
+        account.status = 'error';
+        account.error = listOutcome.reason?.message || 'Ricollega questo account Google.';
+        setGoogleDriveError(account.error);
+        account.quotaError = quotaOutcome.status === 'rejected' ? (quotaOutcome.reason?.message || '') : '';
+        return { account, files: [], quota: null };
+      }));
+      for (const result of accountResults) {
+        result.account.status = result.account.status === 'error' ? 'error' : 'connected';
+        if (result.account.status === 'connected') result.account.error = '';
+        driveRows.push(...result.files);
+        if (result.quota) driveQuotaResult = result.quota;
       }
     } catch (driveError) {
       setGoogleDriveError(driveError.message || 'Google Drive non è momentaneamente disponibile.');
@@ -2411,6 +2427,7 @@ function App() {
                   </div>
                   <div className="overview-free-space"><span>Spazio disponibile</span><strong>{formatSize(Math.max(0, backblazeLimitBytes - backblazeUsedBytes))}</strong></div>
                   <p className="overview-footnote">Il limite di 10 GB corrisponde allo spazio Backblaze disponibile per il proprietario di Vault. Il conteggio include anche le copie temporanee dei link.</p>
+                  <a className="overview-refresh-btn" href="https://secure.backblaze.com/b2_buckets.htm" target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri Backblaze</a>
                 </>
               ) : (
                 <div className="overview-unavailable"><AlertCircle size={17}/><span>Non riesco a leggere la quota Backblaze in questo momento. Aggiorna i dati per riprovare.</span></div>
@@ -2447,6 +2464,7 @@ function App() {
                   </div>
                   {driveLimitBytes != null && <div className="overview-free-space"><span>Spazio disponibile nell’account</span><strong>{formatSize(Math.max(0, driveLimitBytes - driveTotalUsedBytes))}</strong></div>}
                   <p className="overview-footnote">La quota totale Google può essere condivisa tra Drive, Gmail e Google Foto. La suddivisione dei file Drive viene mostrata solo quando Google restituisce il relativo dato.</p>
+                  {googleAccounts[0]?.folderId && <a className="overview-refresh-btn" href={'https://drive.google.com/drive/folders/' + encodeURIComponent(googleAccounts[0].folderId)} target="_blank" rel="noopener noreferrer"><HardDrive size={16}/> Apri cartella video su Drive</a>}
                 </>
               ) : googleAccounts.length ? (
                 <div className="overview-unavailable"><AlertCircle size={17}/><span>{googleAccounts[0]?.quotaError || googleDriveError || 'I dati di Google Drive non sono al momento disponibili.'}</span></div>
