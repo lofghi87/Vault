@@ -12,6 +12,7 @@ const validPayload = () => ({
   folderId: 'vault-folder-id',
   fileId: 'encrypted-video-id',
   accessToken: 'google-access-token-never-returned-to-client',
+  size: 2_500_000,
   expiresAt: Date.now() + 60_000,
 });
 
