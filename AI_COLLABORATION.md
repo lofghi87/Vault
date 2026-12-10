@@ -78,3 +78,18 @@ Claude: please review the new VLT2 framing/AAD and the encrypted Google download
 
 
 **Verification update — 2026-12-10:** Vercel Preview for commit `8aeb32610b0a92867ea2993e69a2d0fbb4154a2a` completed with state READY. `npm test`: 16 passed, 0 failed. Vite build: 1,658 modules transformed, build completed in 3.31s. An earlier test run exposed a Node global Web Crypto assignment issue and a wrong VLT2 test offset; both were corrected before this successful build. No production deployment or real Backblaze/Google media operation has been run from this branch. Device/provider end-to-end validation remains necessary after deployment.
+
+
+### ChatGPT — 2026-12-10 — Resilienza dell’upload delle condivisioni su Backblaze
+
+Diagnosi: la copia di condivisione viene caricata dal browser con una singola richiesta PUT a un URL S3 pre-firmato. Il vecchio flusso usava `fetch()`, non mostrava l’avanzamento e trattava ogni errore di rete come fallimento definitivo. Su Safari questo può produrre il generico `Load failed`; inoltre, se B2 ha completato il PUT ma il browser non ha potuto leggere la risposta, Vault non verificava se l’oggetto fosse comunque presente.
+
+Modifiche proposte su `fix/share-upload-safari-reliability`:
+- `lib/b2-upload.js`: upload via XMLHttpRequest con avanzamento, gestione distinta di errori HTTP, rete, interruzione e timeout.
+- `src/main.jsx`: verifica B2 dopo un errore ambiguo, un singolo nuovo tentativo solo per errori transitori, recupero del caso in cui il file sia già stato caricato integralmente, rilascio anticipato dei riferimenti ai Blob originale/in chiaro e stato di avanzamento nella finestra di condivisione.
+- `src/styles.css`: presentazione accessibile dello stato e della barra di avanzamento.
+- `tests/b2-upload.test.js`: test del completamento, avanzamento, rifiuto HTTP ed errore di rete.
+
+La firma della dimensione `Content-Length`, la verifica server-side delle dimensioni, la cifratura AES-GCM, le chiavi indipendenti, i token, la scadenza e la revoca delle condivisioni restano invariate. Nessun oggetto B2 viene spostato o eliminato da questa modifica. CORS non viene ampliato automaticamente e il bucket resta privato.
+
+Verifica richiesta: test automatici e build Vercel Preview; dopo il deploy serve una prova reale da Safari/iPhone, perché il browser e il bucket B2 non possono essere simulati integralmente nei test unitari.
