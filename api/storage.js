@@ -162,7 +162,7 @@ export default async function handler(req, res) {
         return send(res, 404, { error: 'Condivisione scaduta, revocata o non disponibile.' });
       }
       const shareKey = safeKey(share.storage_path, share.user_id);
-      if (!shareKey.startsWith(share.user_id + '/_shares/')) return send(res, 404, { error: 'Condivisione non disponibile.' });
+      if (!(shareKey.startsWith(share.user_id + '/shares/') || shareKey.startsWith(share.user_id + '/_shares/'))) return send(res, 404, { error: 'Condivisione non disponibile.' });
       let object;
       try {
         object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: shareKey }));
