@@ -5,6 +5,7 @@ import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash
 import './styles.css';
 import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from '../lib/video-crypto.js';
 import { putBlobWithProgress } from '../lib/b2-upload.js';
+import { createVaultKeyCheck, verifyVaultKeyCheck, vaultKeyCheckPath } from '../lib/vault-key-check.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -543,6 +544,46 @@ async function deriveVaultKey(passphrase, userId) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: new TextEncoder().encode('VAULT-v1:' + userId), iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
 
+async function readVaultKeyVerifier(userId) {
+  const storagePath = vaultKeyCheckPath(userId);
+  const { data, error } = await supabase.from('vault_video_meta')
+    .select('encrypted_metadata')
+    .eq('user_id', userId)
+    .eq('storage_path', storagePath)
+    .maybeSingle();
+  if (error) throw new Error('Non riesco a leggere il verificatore della frase segreta: ' + error.message);
+  return data?.encrypted_metadata || null;
+}
+
+async function saveVaultKeyVerifier(userId, key) {
+  const storagePath = vaultKeyCheckPath(userId);
+  const encryptedMetadata = await createVaultKeyCheck(key, userId);
+  const { error } = await supabase.from('vault_video_meta').upsert({
+    user_id: userId,
+    storage_path: storagePath,
+    encrypted_metadata: encryptedMetadata,
+  }, { onConflict: 'user_id,storage_path' });
+  if (error) throw new Error('Non riesco a salvare il verificatore della frase segreta: ' + error.message);
+}
+
+async function verifyVaultKeyWithExistingMetadata(userId, key) {
+  const { data, error } = await supabase.from('vault_video_meta')
+    .select('encrypted_metadata')
+    .eq('user_id', userId)
+    .not('encrypted_metadata', 'is', null)
+    .neq('storage_path', vaultKeyCheckPath(userId))
+    .order('updated_at', { ascending: false })
+    .limit(8);
+  if (error) throw new Error('Non riesco a verificare i metadati cifrati: ' + error.message);
+  const records = data || [];
+  for (const row of records) {
+    if (await openVideoMetadata(row.encrypted_metadata, key)) {
+      return { hasRecords: true, verified: true };
+    }
+  }
+  return { hasRecords: records.length > 0, verified: false };
+}
+
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -1020,35 +1061,78 @@ function App() {
   async function unlockVaultWithPassphrase(passphrase, activeSession = session) {
     if (passphrase.length < 12) throw new Error('La frase segreta deve contenere almeno 12 caratteri.');
     if (!activeSession?.user?.id || activeSession.user.id !== OWNER_USER_ID) throw new Error('Sessione non autorizzata.');
-    const candidateKey = await deriveVaultKey(passphrase, activeSession.user.id);
-    const entries = await b2ListAll(activeSession);
-    const sample = entries.filter(item => item.name?.endsWith('.vlt'))
-      .sort((a, b) => (a.metadata?.size || 0) - (b.metadata?.size || 0))[0];
-    if (sample) {
-      const samplePath = sample.path || (activeSession.user.id + '/' + sample.name);
-      const encryptedSample = await b2Download(activeSession, samplePath);
-      await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
-    } else {
-      const accountsResult = await googleRequest(activeSession, { action: 'accounts' });
-      const accounts = accountsResult.data || [];
-      let googleSample = null;
-      for (const account of accounts) {
-        const listed = await googleRequest(activeSession, { action: 'list', accountId: account.id });
-        const candidates = (listed.data || []).filter(file => file.name?.endsWith('.vlt'))
-          .map(file => ({ ...file, accountId: account.id }))
-          .sort((a, b) => Number(a.size || 0) - Number(b.size || 0));
-        if (candidates.length && (!googleSample || Number(candidates[0].size || 0) < Number(googleSample.size || 0))) googleSample = candidates[0];
-      }
-      if (googleSample) {
-        const encryptedSample = await googleDownload(activeSession, googleSample.accountId, googleSample.id, googleSample.size);
-        await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(googleSample.name));
+    const userId = activeSession.user.id;
+    const candidateKey = await deriveVaultKey(passphrase, userId);
+
+    // Normal unlocks verify a tiny HMAC stored in Supabase. This avoids
+    // downloading a complete encrypted video from B2 just to check the phrase.
+    const storedVerifier = await readVaultKeyVerifier(userId);
+    let verified = storedVerifier
+      ? await verifyVaultKeyCheck(storedVerifier, candidateKey, userId)
+      : false;
+
+    // Upgrade existing Vault accounts without downloading a video whenever
+    // an already-encrypted metadata record can validate the derived key.
+    if (!verified) {
+      const metadataCheck = await verifyVaultKeyWithExistingMetadata(userId, candidateKey);
+      if (metadataCheck.verified) {
+        verified = true;
+      } else if (metadataCheck.hasRecords) {
+        // Existing encrypted metadata is present but does not authenticate
+        // with this key: treat it as a wrong phrase instead of spending B2
+        // download bandwidth on another copy of the same authentication check.
+        throw new DOMException('La frase segreta non corrisponde ai metadati cifrati.', 'OperationError');
       }
     }
+
+    // One-time compatibility path for older accounts that have neither a
+    // verifier nor encrypted metadata. It is intentionally not used again
+    // after the verifier has been saved.
+    if (!verified) {
+      const entries = await b2ListAll(activeSession);
+      const sample = entries.filter(item => item.name?.endsWith('.vlt'))
+        .sort((a, b) => (a.metadata?.size || 0) - (b.metadata?.size || 0))[0];
+      if (sample) {
+        const samplePath = sample.path || (userId + '/' + sample.name);
+        const encryptedSample = await b2Download(activeSession, samplePath);
+        await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(sample.name));
+        verified = true;
+      } else {
+        const accountsResult = await googleRequest(activeSession, { action: 'accounts' });
+        const accounts = accountsResult.data || [];
+        let googleSample = null;
+        for (const account of accounts) {
+          const listed = await googleRequest(activeSession, { action: 'list', accountId: account.id });
+          const candidates = (listed.data || []).filter(file => file.name?.endsWith('.vlt'))
+            .map(file => ({ ...file, accountId: account.id }))
+            .sort((a, b) => Number(a.size || 0) - Number(b.size || 0));
+          if (candidates.length && (!googleSample || Number(candidates[0].size || 0) < Number(googleSample.size || 0))) googleSample = candidates[0];
+        }
+        if (googleSample) {
+          const encryptedSample = await googleDownload(activeSession, googleSample.accountId, googleSample.id, googleSample.size);
+          await decryptVideo(encryptedSample, candidateKey, getOriginalVideoMime(googleSample.name));
+          verified = true;
+        } else {
+          // A genuinely empty vault has no existing ciphertext to authenticate.
+          verified = true;
+        }
+      }
+    }
+
+    // Repair a missing or stale verifier. Failure to save it must not prevent
+    // access after another independent check has already succeeded.
+    if (!storedVerifier || !await verifyVaultKeyCheck(storedVerifier, candidateKey, userId)) {
+      try {
+        await saveVaultKeyVerifier(userId, candidateKey);
+      } catch (verifierError) {
+        console.warn('Verificatore frase segreta non aggiornato:', verifierError);
+      }
+    }
+
     setVaultKey(candidateKey);
     setVaultPassphrase('');
-    await logActivity(activeSession.user.id, 'vault_unlocked', null, 'Cassaforte sbloccata da questo dispositivo');
+    await logActivity(userId, 'vault_unlocked', null, 'Cassaforte sbloccata da questo dispositivo');
   }
-
   async function unlockVault(event) {
     event.preventDefault();
     setUnlockBusy(true);
@@ -1150,6 +1234,7 @@ function App() {
       }
 
       if (!allItems.length) {
+        await saveVaultKeyVerifier(session.user.id, newKey);
         setVaultKey(newKey);
         setCurrentVaultPassphrase('');
         setSettingsOpen(false);
@@ -1201,6 +1286,9 @@ function App() {
           }
         }
 
+        // Persist the verifier for the new key before replacing any originals.
+        // If a later cleanup step fails, the newly activated key remains unlockable.
+        await saveVaultKeyVerifier(session.user.id, newKey);
         setRotationProgress('Tutti i nuovi video sono verificati. Sostituzione degli originali…');
         replacementStarted = true;
         const oldB2Paths = allItems.filter(item => item.provider === 'backblaze').map(item => item.path);
