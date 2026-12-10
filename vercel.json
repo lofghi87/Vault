@@ -3,6 +3,9 @@
   "functions": {
     "api/storage.js": {
       "maxDuration": 300
+    },
+    "api/cleanup-shares.js": {
+      "maxDuration": 300
     }
   },
   "headers": [
@@ -31,5 +34,13 @@
         }
       ]
     }
-  ]
+  ],
+  "schedules": {
+    "vault-share-expiry-cleanup": {
+      "schedule": "*/15 * * * *",
+      "path": "/api/cleanup-shares",
+      "requestMethod": "GET",
+      "timezone": "UTC"
+    }
+  }
 }

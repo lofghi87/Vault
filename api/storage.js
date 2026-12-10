@@ -162,7 +162,7 @@ export default async function handler(req, res) {
         return send(res, 404, { error: 'Condivisione scaduta, revocata o non disponibile.' });
       }
       const shareKey = safeKey(share.storage_path, share.user_id);
-      if (!shareKey.startsWith(share.user_id + '/_shares/')) return send(res, 404, { error: 'Condivisione non disponibile.' });
+      if (!(shareKey.startsWith(share.user_id + '/shares/') || shareKey.startsWith(share.user_id + '/_shares/'))) return send(res, 404, { error: 'Condivisione non disponibile.' });
       let object;
       try {
         object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: shareKey }));
@@ -217,7 +217,7 @@ export default async function handler(req, res) {
           : {}),
       }));
       const items = (result.Contents || [])
-        .filter(item => item.Key && item.Key.startsWith(prefix) && !item.Key.startsWith(prefix + '_shares/'))
+        .filter(item => item.Key && item.Key.startsWith(prefix) && !item.Key.startsWith(prefix + '_shares/') && !item.Key.startsWith(prefix + 'shares/'))
         .map(item => {
           const path = item.Key;
           const name = path.slice(path.lastIndexOf('/') + 1);
@@ -438,7 +438,7 @@ export default async function handler(req, res) {
 
     if (action === 'integrity') {
       const key = safeKey(body.path, userId);
-      if (key.includes('/_shares/')) return send(res, 400, { error: 'I file condivisi temporanei non possono essere verificati come video originali.' });
+      if (key.includes('/_shares/') || key.includes('/shares/')) return send(res, 400, { error: 'I file condivisi temporanei non possono essere verificati come video originali.' });
       const target = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: key }));
       if (!target.Body) return send(res, 404, { error: 'Video non presente su Backblaze.' });
       const result = await sha256Stream(target.Body);
