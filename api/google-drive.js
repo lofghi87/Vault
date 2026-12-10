@@ -122,6 +122,8 @@ export default async function handler(req, res) {
         return send(res, 404, { error: 'Video non trovato nella cartella Vault di questo account.' });
       }
       const expiresAt = Date.now() + 30 * 60 * 1000;
+      res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+      res.setHeader('Pragma', 'no-cache');
       const ticket = createGoogleDownloadTicket({
         userId: user.id,
         accountId: account.id,
