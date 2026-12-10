@@ -15,7 +15,11 @@ async function b2Request(session, payload) {
   if (!session?.access_token) throw new Error('Sessione non valida: accedi di nuovo.');
   const response = await fetch('/api/storage', { method: 'POST', headers: { Authorization: 'Bearer ' + session.access_token, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || 'Operazione Backblaze non riuscita (HTTP ' + response.status + ').');
+  if (!response.ok) {
+    const error = new Error(result.error || 'Operazione Backblaze non riuscita (HTTP ' + response.status + ').');
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 async function b2ListAll(session) {
@@ -59,7 +63,7 @@ async function verifyB2Upload(session, path, expectedSize) {
   } catch (error) {
     // A missing object or a wrong-sized object is safe to retry: the API
     // returns 404 for missing objects and removes wrong-sized objects with 422.
-    if (/HTTP (?:404|422)\\b/.test(error?.message || '')) return false;
+    if (error?.status === 404 || error?.status === 422) return false;
     throw error;
   }
 }
