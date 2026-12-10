@@ -17,6 +17,17 @@ const s3 = new S3Client({
   },
 });
 
+/* Read-only client dedicated to storage inventory. Never use this client for writes. */
+const auditS3 = new S3Client({
+  region: 'eu-central-003',
+  endpoint,
+  forcePathStyle: true,
+  credentials: {
+    accessKeyId: process.env.B2_AUDIT_KEY_ID,
+    secretAccessKey: process.env.B2_AUDIT_APPLICATION_KEY,
+  },
+});
+
 function send(res, status, body) {
   res.status(status).json(body);
 }
@@ -135,6 +146,12 @@ export default async function handler(req, res) {
     if (!endpoint || !bucket || !process.env.B2_KEY_ID || !process.env.B2_APPLICATION_KEY) {
       return send(res, 503, { error: 'Storage Backblaze non configurato.' });
     }
+    if (!process.env.B2_AUDIT_KEY_ID || !process.env.B2_AUDIT_APPLICATION_KEY) {
+      // Inventory is optional; normal Vault operations remain available without audit credentials.
+      if ((req.body || {}).action === 'auditVersions') {
+        return send(res, 503, { error: 'Credenziali di audit Backblaze non configurate.' });
+      }
+    }
     const body = req.body || {};
     const action = body.action;
 
@@ -200,6 +217,42 @@ export default async function handler(req, res) {
     if (authError || !authData?.user?.id) return send(res, 401, { error: 'Sessione scaduta. Accedi di nuovo.' });
     const userId = authData.user.id;
     if (!isOwnerUser(userId, ownerId)) return send(res, 403, { error: 'Accesso riservato al proprietario di Vault.' });
+
+    // Read-only inventory of every object version and delete marker in the configured bucket.
+    // The audit credentials are separate from the operational storage credentials.
+    if (action === 'auditVersions') {
+      const limit = Math.min(1000, Math.max(1, Number(body.limit) || 1000));
+      const keyMarker = typeof body.keyMarker === 'string' && body.keyMarker ? body.keyMarker : undefined;
+      const versionIdMarker = typeof body.versionIdMarker === 'string' && body.versionIdMarker ? body.versionIdMarker : undefined;
+      const page = await auditS3.send(new ListObjectVersionsCommand({
+        Bucket: bucket,
+        MaxKeys: limit,
+        ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+        ...(versionIdMarker ? { VersionIdMarker: versionIdMarker } : {}),
+      }));
+      const versions = (page.Versions || []).map(item => ({
+        key: item.Key,
+        versionId: item.VersionId,
+        isLatest: Boolean(item.IsLatest),
+        size: Number(item.Size || 0),
+        lastModified: item.LastModified?.toISOString?.() || null,
+      }));
+      const deleteMarkers = (page.DeleteMarkers || []).map(item => ({
+        key: item.Key,
+        versionId: item.VersionId,
+        isLatest: Boolean(item.IsLatest),
+        lastModified: item.LastModified?.toISOString?.() || null,
+      }));
+      return send(res, 200, {
+        data: { versions, deleteMarkers },
+        pagination: {
+          isTruncated: Boolean(page.IsTruncated),
+          nextKeyMarker: page.IsTruncated ? (page.NextKeyMarker || null) : null,
+          nextVersionIdMarker: page.IsTruncated ? (page.NextVersionIdMarker || null) : null,
+        },
+        readOnly: true,
+      });
+    }
 
     if (action === 'list') {
       const prefix = userId + '/';
