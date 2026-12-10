@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import { Readable } from 'node:stream';
 import { createHash } from 'node:crypto';
 import { hashShareToken, isShareActive, isShareTokenValid, isOwnerUser } from '../lib/share-access.js';
-import { S3Client, ListObjectsV2Command, PutObjectCommand, GetObjectCommand, DeleteObjectsCommand, CopyObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, ListObjectsV2Command, ListObjectVersionsCommand, PutObjectCommand, GetObjectCommand, DeleteObjectsCommand, CopyObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 const endpoint = process.env.B2_ENDPOINT;
@@ -47,11 +47,68 @@ async function getBucketUsage(userId) {
   return { totalBytes, userBytes };
 }
 
+// Permanently removes every stored version and delete marker for one exact key.
+// Listing by prefix is required by S3; the exact-key filter prevents touching similarly
+// named objects (for example, "video.vlt.backup").
 async function deleteObject(key) {
-  await s3.send(new DeleteObjectsCommand({
+  let keyMarker;
+  let versionIdMarker;
+  const versionsToDelete = [];
+
+  do {
+    const page = await s3.send(new ListObjectVersionsCommand({
+      Bucket: bucket,
+      Prefix: key,
+      MaxKeys: 1000,
+      ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+      ...(versionIdMarker ? { VersionIdMarker: versionIdMarker } : {}),
+    }));
+
+    for (const version of page.Versions || []) {
+      if (version.Key === key && version.VersionId) {
+        versionsToDelete.push({ Key: key, VersionId: version.VersionId });
+      }
+    }
+    for (const marker of page.DeleteMarkers || []) {
+      if (marker.Key === key && marker.VersionId) {
+        versionsToDelete.push({ Key: key, VersionId: marker.VersionId });
+      }
+    }
+
+    if (!page.IsTruncated) break;
+    if (!page.NextKeyMarker) {
+      throw new Error('Paginazione delle versioni Backblaze incompleta: cancellazione interrotta.');
+    }
+    keyMarker = page.NextKeyMarker;
+    versionIdMarker = page.NextVersionIdMarker;
+  } while (true);
+
+  for (let offset = 0; offset < versionsToDelete.length; offset += 1000) {
+    const batch = versionsToDelete.slice(offset, offset + 1000);
+    const result = await s3.send(new DeleteObjectsCommand({
+      Bucket: bucket,
+      Delete: { Objects: batch, Quiet: false },
+    }));
+    if (result.Errors?.length) {
+      throw new Error('Backblaze non ha eliminato tutte le versioni del file (' + result.Errors.length + ' errori).');
+    }
+  }
+
+  // Verify that no version or delete marker remains for this exact key.
+  const remaining = await s3.send(new ListObjectVersionsCommand({
     Bucket: bucket,
-    Delete: { Objects: [{ Key: key }], Quiet: true },
+    Prefix: key,
+    MaxKeys: 1000,
   }));
+  const stillExists = [
+    ...(remaining.Versions || []),
+    ...(remaining.DeleteMarkers || []),
+  ].some(item => item.Key === key);
+  if (stillExists) {
+    throw new Error('Backblaze segnala ancora versioni del file dopo la cancellazione.');
+  }
+
+  return versionsToDelete.length;
 }
 
 function safeKey(value, userId) {
@@ -472,11 +529,11 @@ export default async function handler(req, res) {
     if (action === 'delete') {
       const paths = (Array.isArray(body.paths) ? body.paths : []).map(path => safeKey(path, userId));
       if (!paths.length) return send(res, 200, { data: [] });
-      await s3.send(new DeleteObjectsCommand({
-        Bucket: bucket,
-        Delete: { Objects: paths.map(Key => ({ Key })), Quiet: true },
-      }));
-      return send(res, 200, { data: paths });
+      const deletedVersions = [];
+      for (const key of [...new Set(paths)]) {
+        deletedVersions.push({ path: key, versionsDeleted: await deleteObject(key) });
+      }
+      return send(res, 200, { data: deletedVersions });
     }
 
     if (action === 'copy' || action === 'move') {
@@ -506,7 +563,7 @@ export default async function handler(req, res) {
         MetadataDirective: 'COPY',
       }));
       if (action === 'move') {
-        await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: [{ Key: source }], Quiet: true } }));
+        await deleteObject(source);
       } else {
         const afterCopy = await getBucketUsage(userId);
         if (afterCopy.userBytes > PERSONAL_QUOTA_BYTES || afterCopy.totalBytes > GLOBAL_SAFE_LIMIT_BYTES) {
