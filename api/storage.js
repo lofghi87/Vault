@@ -24,25 +24,29 @@ function send(res, status, body) {
 const PERSONAL_QUOTA_BYTES = 10_000_000_000;
 const GLOBAL_SAFE_LIMIT_BYTES = 10_000_000_000;
 
-// Counts all current objects, including temporary share copies, across the bucket.
+// Counts every stored object version (current and noncurrent), including
+// temporary share copies, so displayed usage matches bytes retained by B2.
 async function getBucketUsage(userId) {
   let totalBytes = 0;
   let userBytes = 0;
-  let continuationToken;
+  let keyMarker;
+  let versionIdMarker;
   do {
-    const result = await s3.send(new ListObjectsV2Command({
+    const result = await s3.send(new ListObjectVersionsCommand({
       Bucket: bucket,
       MaxKeys: 1000,
-      ...(continuationToken ? { ContinuationToken: continuationToken } : {}),
+      ...(keyMarker ? { KeyMarker: keyMarker } : {}),
+      ...(versionIdMarker ? { VersionIdMarker: versionIdMarker } : {}),
     }));
-    for (const item of result.Contents || []) {
-      const size = Number(item.Size || 0);
+    for (const version of result.Versions || []) {
+      const size = Number(version.Size || 0);
       totalBytes += size;
-      if (item.Key?.startsWith(userId + '/')) userBytes += size;
+      if (version.Key?.startsWith(userId + '/')) userBytes += size;
     }
     if (!result.IsTruncated) break;
-    if (!result.NextContinuationToken) throw new Error('Paginazione dello spazio Backblaze incompleta.');
-    continuationToken = result.NextContinuationToken;
+    if (!result.NextKeyMarker) throw new Error('Paginazione delle versioni Backblaze incompleta.');
+    keyMarker = result.NextKeyMarker;
+    versionIdMarker = result.NextVersionIdMarker;
   } while (true);
   return { totalBytes, userBytes };
 }
