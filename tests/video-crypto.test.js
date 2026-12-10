@@ -98,3 +98,17 @@ test('VLT2 assigns distinct random nonces to files and encrypted records', async
   }
   assert.equal(new Set(nonces).size, nonces.length);
 });
+
+test('VLT2 rejects chunks transplanted from another file encrypted with the same key', async () => {
+  const key = await makeKey();
+  const original = new Uint8Array(100_000).fill(25);
+  const first = await encryptVideo(new Blob([original]), key, { chunkSize: 64 * 1024 });
+  const second = await encryptVideo(new Blob([original]), key, { chunkSize: 64 * 1024 });
+  const header = first.slice(0, 32);
+  const secondFirstChunk = second.slice(32, 32 + 64 * 1024 + 28);
+  const firstRemaining = first.slice(32 + 64 * 1024 + 28);
+  await assert.rejects(
+    () => decryptVideo(new Blob([header, secondFirstChunk, firstRemaining]), key),
+    { name: 'OperationError' }
+  );
+});
