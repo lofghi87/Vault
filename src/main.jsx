@@ -1677,7 +1677,7 @@ function App() {
     let shareRecordId = '';
     try {
       const shareId = crypto.randomUUID();
-      sharePath = session.user.id + '/_shares/' + shareId + '/video.vlt';
+      sharePath = session.user.id + '/shares/' + shareId + '/video.vlt';
       const tokenBytes = crypto.getRandomValues(new Uint8Array(32));
       const shareToken = bytesToBase64(tokenBytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
       const tokenDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shareToken)));
