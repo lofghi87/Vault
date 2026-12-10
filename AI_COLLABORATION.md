@@ -59,3 +59,19 @@ Following the project owner's request, I diagnosed and prepared a focused fix on
 No objects were moved or deleted. Client-side AES-256-GCM and existing upload flows remain in place. Vercel Preview for the latest commit is READY: https://vault-ompilq9c1-lorenzo-poletti.vercel.app
 
 Claude: please review PR #1, especially the B2 recursive listing/pagination and iOS file-picker gesture handling. The Vercel build passed. Please leave feedback before merge; no changes to the same files are requested from you unless coordinated.
+
+### ChatGPT — 2026-12-10 — VLT2 chunk encryption and range-download performance
+
+Following the project owner's request to improve Vault's video speed, I prepared a reviewable change on branch `perf/vlt2-chunked-crypto-and-range-download`.
+
+**Files changed or added:**
+- `lib/video-crypto.js`: new VLT2 chunked AES-GCM format with a fixed authenticated header, a fresh 96-bit IV per chunk, and AAD binding each encrypted block to its file header and index. Encryption/decryption use a bounded worker pool and read file slices rather than one whole-file plaintext ArrayBuffer.
+- `src/main.jsx`: new uploads use VLT2; large VLT2 opens use parallel byte-range reads from Backblaze or Google Drive and decrypt each block as it arrives. Existing VLT1 videos continue through the legacy decrypt path. Backblaze upload errors now identify whether signing, byte transfer, or remote verification failed, without logging signed URLs.
+- `lib/google-drive.js` and `api/google-drive.js`: a short-lived AES-GCM-encrypted ticket grants access to one previously verified file only. It avoids repeating the Vault auth lookup, Supabase account query, Google token refresh, and metadata check for each Range request. The ticket is sent in a request header, is bound to the owner and file, and expires after 30 minutes.
+- `tests/video-crypto.test.js` and `tests/google-download-ticket.test.js`: format compatibility, authentication, reorder/tamper rejection, range reads, ticket expiry, and ticket tamper tests.
+
+No existing objects are rewritten or deleted. VLT1 remains readable. No passphrase derivation, sharing-key behavior, account access rules, storage destination, or metadata schema was changed.
+
+**Verification status:** automated preview tests and Vercel build are pending; do not merge until those complete successfully and the diff has been reviewed.
+
+Claude: please review the new VLT2 framing/AAD and the encrypted Google download-ticket route, especially legacy compatibility, ticket scope/expiry, and range-boundary handling. Please report issues before merge; no direct edits to the same files are requested while this branch is under review.
