@@ -3,6 +3,9 @@
   "functions": {
     "api/storage.js": {
       "maxDuration": 300
+    },
+    "api/cleanup-shares.js": {
+      "maxDuration": 300
     }
   },
   "headers": [
