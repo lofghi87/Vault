@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash2, LogOut, Eye, EyeOff, Copy, Check, X, Play, Clock3, HardDrive, LoaderCircle, KeyRound, Mail, ArrowUpRight, ArrowLeft, AlertCircle, Pencil, Maximize2, Download, UserRound, Activity, Smartphone, Settings, RefreshCw } from 'lucide-react';
 import './styles.css';
+import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from '../lib/video-crypto.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -30,6 +31,26 @@ async function b2ListAll(session) {
   return all;
 }
 async function b2Download(session,path){ const r=await b2Request(session,{action:'downloadUrl',path}); const response=await fetch(r.url); if(!response.ok) throw new Error('Download Backblaze non riuscito (HTTP '+response.status+').'); return response.blob(); }
+async function b2DownloadReader(session, path) {
+  const result = await b2Request(session, { action: 'downloadUrl', path });
+  const readRange = async (start, end) => {
+    const response = await fetch(result.url, {
+      headers: { Range: 'bytes=' + start + '-' + end },
+      cache: 'no-store',
+    });
+    if (!response.ok) throw new Error('Download parziale Backblaze non riuscito (HTTP ' + response.status + ').');
+    if (response.status !== 206) throw new Error('Backblaze non ha restituito l’intervallo richiesto.');
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.length !== end - start + 1) throw new Error('Il blocco scaricato da Backblaze è incompleto.');
+    return bytes;
+  };
+  const readAll = async () => {
+    const response = await fetch(result.url, { cache: 'no-store' });
+    if (!response.ok) throw new Error('Download Backblaze non riuscito (HTTP ' + response.status + ').');
+    return response.blob();
+  };
+  return { readRange, readAll };
+}
 async function b2Upload(session,path,blob){ const r=await b2Request(session,{action:'uploadUrl',path,size:blob.size}); const response=await fetch(r.url,{method:'PUT',headers:{'Content-Type':'application/octet-stream'},body:blob}); if(!response.ok) throw new Error('Caricamento Backblaze non riuscito (HTTP '+response.status+').'); const v=await b2Request(session,{action:'verify',path,expectedSize:blob.size}); if(Number(v.data?.size)!==blob.size) throw new Error('Verifica dimensionale Backblaze non riuscita.'); }
 async function b2Delete(session,paths){ if(paths?.length) await b2Request(session,{action:'delete',paths}); }
 async function b2DeleteShareCopies(session, paths) {
@@ -86,8 +107,6 @@ async function googleDownload(session, accountId, fileId, size) {
     return downloadChunk(0, Math.max(0, totalSize - 1), false);
   }
 
-  // Download a gruppi di quattro intervalli indipendenti: riduce la latenza
-  // complessiva senza sovraccaricare Safari o le API di Google Drive.
   const chunks = new Array(Math.ceil(totalSize / chunkSize));
   const concurrency = 4;
   for (let first = 0; first < chunks.length; first += concurrency) {
@@ -100,6 +119,36 @@ async function googleDownload(session, accountId, fileId, size) {
     await Promise.all(batch);
   }
   return new Blob(chunks, { type: 'application/octet-stream' });
+}
+
+async function googleDownloadReader(session, accountId, fileId) {
+  const created = await googleRequest(session, { action: 'createDownloadTicket', accountId, fileId });
+  if (!created.ticket || !Number.isSafeInteger(Number(created.size)) || Number(created.size) <= 0) {
+    throw new Error('Google Drive non ha preparato una sessione di download valida.');
+  }
+  const endpoint = '/api/google-drive?action=download';
+  const fetchData = async (range) => {
+    const headers = { 'X-Vault-Download-Ticket': created.ticket };
+    if (range) headers.Range = 'bytes=' + range.start + '-' + range.end;
+    const response = await fetch(endpoint, { headers, cache: 'no-store' });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.error || 'Download da Google Drive non riuscito.');
+    }
+    if (range && response.status !== 206) {
+      throw new Error('Google Drive non ha restituito l’intervallo richiesto.');
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (range && bytes.length !== range.end - range.start + 1) {
+      throw new Error('Il blocco scaricato da Google Drive è incompleto.');
+    }
+    return range ? bytes : new Blob([bytes], { type: 'application/octet-stream' });
+  };
+  return {
+    size: Number(created.size),
+    readRange: (start, end) => fetchData({ start, end }),
+    readAll: () => fetchData(null),
+  };
 }
 
 async function googleUpload(session, accountId, name, encryptedBlob) {
@@ -386,46 +435,6 @@ async function deriveVaultKey(passphrase, userId) {
   return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: new TextEncoder().encode('VAULT-v1:' + userId), iterations: 310000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
 }
 
-async function readSelectedFile(file) {
-  try {
-    return await file.arrayBuffer();
-  } catch (arrayBufferError) {
-    // Safari su iOS può fallire nella lettura diretta di alcuni file selezionati da Foto/File.
-    // FileReader usa il percorso di lettura tradizionale del browser come fallback.
-    try {
-      return await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          if (reader.result instanceof ArrayBuffer) resolve(reader.result);
-          else reject(new Error('Il dispositivo non ha restituito i dati del video.'));
-        };
-        reader.onerror = () => reject(reader.error || new Error('Lettura del file non riuscita.'));
-        reader.onabort = () => reject(new Error('Lettura del file interrotta.'));
-        reader.readAsArrayBuffer(file);
-      });
-    } catch (fileReaderError) {
-      throw new Error(
-        'Il dispositivo non riesce a leggere il file selezionato. ArrayBuffer: ' +
-        (arrayBufferError?.message || 'errore di lettura') +
-        '; FileReader: ' + (fileReaderError?.message || 'errore di lettura')
-      );
-    }
-  }
-}
-
-async function encryptVideo(file, key) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const plain = await readSelectedFile(file);
-  const cipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain);
-  return new Blob([new Uint8Array([86, 76, 84, 49]), iv, cipher], { type: 'application/octet-stream' });
-}
-
-async function decryptVideo(blob, key, mime) {
-  const data = new Uint8Array(await blob.arrayBuffer());
-  if (data.length < 32 || data[0] !== 86 || data[1] !== 76 || data[2] !== 84 || data[3] !== 49) throw new Error('Formato cifrato non riconosciuto.');
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: data.slice(4, 16) }, key, data.slice(16));
-  return new Blob([plain], { type: mime || 'video/mp4' });
-}
 
 function bytesToBase64(bytes) {
   let binary = '';
@@ -1435,11 +1444,34 @@ function App() {
     setOpeningVideoId(item.id);
     setError('');
     try {
-      const encryptedBlob = item.provider === 'google'
-        ? await googleDownload(session, item.accountId, item.fileId, item.size)
-        : await b2Download(session, item.path);
-      if (!encryptedBlob || typeof encryptedBlob.arrayBuffer !== 'function') throw new Error('Lo spazio di archiviazione non ha restituito un file valido.');
-      const decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
+      let decrypted;
+      const encryptedSize = Number(item.size || 0);
+      if (Number.isSafeInteger(encryptedSize) && encryptedSize > 8 * 1024 * 1024) {
+        const reader = item.provider === 'google'
+          ? await googleDownloadReader(session, item.accountId, item.fileId)
+          : await b2DownloadReader(session, item.path);
+        const prefix = await reader.readRange(0, 3);
+        if (isVlt2Header(prefix)) {
+          // Il download e la decifratura dei blocchi avvengono insieme, con
+          // richieste Range limitate e memoria temporanea mantenuta sotto controllo.
+          decrypted = await decryptVideoFromRange(
+            item.provider === 'google' ? reader.size : encryptedSize,
+            vaultKey,
+            item.mime,
+            reader.readRange
+          );
+        } else {
+          // I video VLT1 restano compatibili e vengono aperti con il percorso storico.
+          const encryptedBlob = await reader.readAll();
+          decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
+        }
+      } else {
+        const encryptedBlob = item.provider === 'google'
+          ? await googleDownload(session, item.accountId, item.fileId, item.size)
+          : await b2Download(session, item.path);
+        if (!encryptedBlob || typeof encryptedBlob.arrayBuffer !== 'function') throw new Error('Lo spazio di archiviazione non ha restituito un file valido.');
+        decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
+      }
       createVideoPoster(decrypted).then(poster => { if (poster) setThumbnails(current => ({ ...current, [item.path]: poster })); }).catch(() => {});
       await logActivity(session.user.id, 'video_opened', null, 'Video aperto nella libreria privata');
       if (previewUrl) URL.revokeObjectURL(previewUrl);
