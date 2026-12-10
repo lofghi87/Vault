@@ -24,7 +24,7 @@ test('Google range-download tickets encrypt and recover a single-file grant', ()
 
 test('Google range-download tickets reject tampering and expired grants', () => {
   const ticket = createGoogleDownloadTicket(validPayload());
-  const changed = ticket.slice(0, -1) + (ticket.endsWith('A') ? 'B' : 'A');
+  const changed = (ticket[0] === 'A' ? 'B' : 'A') + ticket.slice(1);
   assert.throws(() => readGoogleDownloadTicket(changed), /non valido o scaduto/);
   assert.throws(() => readGoogleDownloadTicket(createGoogleDownloadTicket({
     ...validPayload(),
