@@ -689,7 +689,11 @@ function IncomingSharePage({ share, loading, videoUrl, error, expiresAt, onExpir
   }, [expiry.permanent, expiry.expired]);
 
   useEffect(() => {
-    if (expiry.expired && !expiryHandled.current) {
+    if (!expiry.expired) {
+      expiryHandled.current = false;
+      return;
+    }
+    if (!expiryHandled.current) {
       expiryHandled.current = true;
       onExpire?.();
     }
