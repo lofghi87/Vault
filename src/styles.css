@@ -783,3 +783,46 @@ button:disabled{filter:saturate(.6)}
 /* Keep the vault unlock field visually clean while typing. */
 .auth-card .input-wrap:focus-within{border-color:#30343a;box-shadow:none}
 .auth-card .input-wrap input:focus-visible{outline:none}
+
+
+/* Minimal motion system: subtle depth, quick transitions, no motion when disabled. */
+:root{
+  --motion-ease:cubic-bezier(.2,.75,.25,1);
+  --motion-fast:180ms;
+  --motion-medium:420ms;
+}
+.auth-page{isolation:isolate}
+.auth-glow{animation:vault-glow-drift 16s ease-in-out infinite alternate}
+.auth-card,.auth-copy{animation:vault-enter 650ms var(--motion-ease) both}
+.auth-card{animation-delay:70ms}
+.dashboard .dash-header{animation:vault-fade 420ms ease both}
+.dashboard .welcome{animation:vault-enter 520ms var(--motion-ease) both}
+.overview-card,.stat-card,.video-card{
+  animation:vault-enter 520ms var(--motion-ease) both;
+  transition:transform var(--motion-medium) var(--motion-ease),border-color var(--motion-fast) ease,background var(--motion-fast) ease,box-shadow var(--motion-medium) ease;
+}
+.overview-storage-grid>.overview-card:nth-child(2){animation-delay:70ms}
+.overview-security-card{animation-delay:110ms}
+.video-card:hover{transform:translateY(-4px);box-shadow:0 16px 38px #0005}
+.video-card:active{transform:translateY(-1px) scale(.995)}
+.video-preview .thumb-play{transition:transform 260ms var(--motion-ease),background 180ms ease}
+.video-card:hover .thumb-play{transform:scale(1.08);background:#08090dee}
+.primary-btn,.upload-btn,.secondary-btn,.share-btn,.icon-btn,.settings-menu-item,.overview-refresh-btn{
+  transition:transform var(--motion-fast) var(--motion-ease),filter var(--motion-fast) ease,border-color var(--motion-fast) ease,background var(--motion-fast) ease;
+}
+.primary-btn:hover:not(:disabled),.upload-btn:hover:not(:disabled),.secondary-btn:hover:not(:disabled),.share-btn:hover:not(:disabled){transform:translateY(-2px);filter:brightness(1.06)}
+.icon-btn:hover:not(:disabled),.settings-menu-item:hover:not(:disabled){transform:translateY(-1px)}
+.modal-backdrop{animation:vault-fade 180ms ease both}
+.share-modal{animation:vault-modal-in 300ms var(--motion-ease) both}
+.vault-toast{animation:vault-toast-in 220ms var(--motion-ease) both}
+.input-wrap{transition:border-color 180ms ease,background 180ms ease,box-shadow 180ms ease}
+.input-wrap:focus-within{background:#101216}
+.video-grid{perspective:1000px}
+@keyframes vault-enter{from{opacity:0;transform:translate3d(0,14px,0)}to{opacity:1;transform:translate3d(0,0,0)}}
+@keyframes vault-fade{from{opacity:0}to{opacity:1}}
+@keyframes vault-modal-in{from{opacity:0;transform:translate3d(0,10px,0) scale(.985)}to{opacity:1;transform:translate3d(0,0,0) scale(1)}}
+@keyframes vault-glow-drift{from{transform:translate3d(-2%,0,0) scale(.96)}to{transform:translate3d(4%,3%,0) scale(1.04)}}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+  .video-card:hover,.primary-btn:hover,.upload-btn:hover,.secondary-btn:hover,.share-btn:hover{transform:none}
+}
