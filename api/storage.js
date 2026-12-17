@@ -163,6 +163,8 @@ export default async function handler(req, res) {
       }
       const shareKey = safeKey(share.storage_path, share.user_id);
       if (!(shareKey.startsWith(share.user_id + '/shares/') || shareKey.startsWith(share.user_id + '/_shares/'))) return send(res, 404, { error: 'Condivisione non disponibile.' });
+      // The public viewer uses the database expiry, never a client-provided date.
+      res.setHeader('X-Vault-Share-Expires-At', share.expires_at || '');
       let object;
       try {
         object = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: shareKey }));
