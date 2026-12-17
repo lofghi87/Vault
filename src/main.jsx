@@ -7,6 +7,7 @@ import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from 
 import { putBlobWithProgress } from '../lib/b2-upload.js';
 import { createVaultKeyCheck, verifyVaultKeyCheck, vaultKeyCheckPath } from '../lib/vault-key-check.js';
 import { getShareCountdown } from '../lib/share-view.js';
+import { createDecryptedVideoCache } from '../lib/decrypted-video-cache.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -848,16 +849,44 @@ function App() {
   const [notificationsEnabled, setNotificationsEnabled] = useState(() => typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const notifiedShareIds = useRef(new Set());
-  const automaticIntegrityStartedRef = useRef(false);
-  const automaticIntegrityTimerRef = useRef(null);
   const videoElementRef = useRef(null);
   const uploadInputRef = useRef(null);
   const uploadDestinationRef = useRef('backblaze');
+  const decryptedVideoCache = useMemo(() => createDecryptedVideoCache(), []);
+
+  function getDecryptedCacheItemKey(item) {
+    return [item?.provider || 'backblaze', item?.path || item?.fileId || item?.id || '', Number(item?.size || 0)].join(':');
+  }
+
+  function getCachedDecryptedVideo(item) {
+    if (!session?.user?.id || !vaultKey || !item) return null;
+    return decryptedVideoCache.get({
+      ownerId: session.user.id,
+      itemKey: getDecryptedCacheItemKey(item),
+      vaultKey,
+    });
+  }
+
+  function rememberDecryptedVideo(item, blob) {
+    if (!session?.user?.id || !vaultKey || !item || !blob) return;
+    decryptedVideoCache.remember({
+      ownerId: session.user.id,
+      itemKey: getDecryptedCacheItemKey(item),
+      vaultKey,
+      blob,
+    });
+  }
 
   useEffect(() => {
     const clock = window.setInterval(() => setNowTick(Date.now()), 60_000);
     return () => window.clearInterval(clock);
   }, []);
+
+  useEffect(() => {
+    decryptedVideoCache.clear();
+  }, [session?.user?.id, vaultKey, decryptedVideoCache]);
+
+  useEffect(() => () => decryptedVideoCache.clear(), [decryptedVideoCache]);
 
   useEffect(() => {
     if (import.meta.env.PROD && 'serviceWorker' in navigator) {
@@ -1472,6 +1501,7 @@ function App() {
       return;
     }
     if (!window.confirm('Vuoi davvero uscire dal tuo account Vault?')) return;
+    decryptedVideoCache.clear();
     setVaultKey(null);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(''); setPreviewName('');
@@ -1757,35 +1787,47 @@ function App() {
     setOpeningVideoId(item.id);
     setError('');
     try {
-      let decrypted;
-      const encryptedSize = Number(item.size || 0);
-      if (Number.isSafeInteger(encryptedSize) && encryptedSize > 8 * 1024 * 1024) {
-        const reader = item.provider === 'google'
-          ? await googleDownloadReader(session, item.accountId, item.fileId)
-          : await b2DownloadReader(session, item.path);
-        const prefix = await reader.readRange(0, 3);
-        if (isVlt2Header(prefix)) {
-          // Il download e la decifratura dei blocchi avvengono insieme, con
-          // richieste Range limitate e memoria temporanea mantenuta sotto controllo.
-          decrypted = await decryptVideoFromRange(
-            item.provider === 'google' ? reader.size : encryptedSize,
-            vaultKey,
-            item.mime,
-            reader.readRange
-          );
+      let decrypted = getCachedDecryptedVideo(item);
+      if (!decrypted) {
+        const encryptedSize = Number(item.size || 0);
+        if (Number.isSafeInteger(encryptedSize) && encryptedSize > 8 * 1024 * 1024) {
+          const reader = item.provider === 'google'
+            ? await googleDownloadReader(session, item.accountId, item.fileId)
+            : await b2DownloadReader(session, item.path);
+
+          // Read the complete VLT2 header once. Reuse it inside the range
+          // decryptor instead of making a second request for the same bytes.
+          const header = await reader.readRange(0, 31);
+          if (isVlt2Header(header)) {
+            const readRange = (start, end) => (
+              start === 0 && end === 31 ? Promise.resolve(header) : reader.readRange(start, end)
+            );
+            decrypted = await decryptVideoFromRange(
+              item.provider === 'google' ? reader.size : encryptedSize,
+              vaultKey,
+              item.mime,
+              readRange
+            );
+          } else {
+            // VLT1 remains compatible with its original whole-file decrypt path.
+            const encryptedBlob = await reader.readAll();
+            decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
+          }
         } else {
-          // I video VLT1 restano compatibili e vengono aperti con il percorso storico.
-          const encryptedBlob = await reader.readAll();
+          const encryptedBlob = item.provider === 'google'
+            ? await googleDownload(session, item.accountId, item.fileId, item.size)
+            : await b2Download(session, item.path);
+          if (!encryptedBlob || typeof encryptedBlob.arrayBuffer !== 'function') throw new Error('Lo spazio di archiviazione non ha restituito un file valido.');
           decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
         }
-      } else {
-        const encryptedBlob = item.provider === 'google'
-          ? await googleDownload(session, item.accountId, item.fileId, item.size)
-          : await b2Download(session, item.path);
-        if (!encryptedBlob || typeof encryptedBlob.arrayBuffer !== 'function') throw new Error('Lo spazio di archiviazione non ha restituito un file valido.');
-        decrypted = await decryptVideo(encryptedBlob, vaultKey, item.mime);
+        rememberDecryptedVideo(item, decrypted);
       }
-      createVideoPoster(decrypted).then(poster => { if (poster) setThumbnails(current => ({ ...current, [item.path]: poster })); }).catch(() => {});
+
+      if (!thumbnails[item.path]) {
+        createVideoPoster(decrypted).then(poster => {
+          if (poster) setThumbnails(current => ({ ...current, [item.path]: poster }));
+        }).catch(() => {});
+      }
       await logActivity(session.user.id, 'video_opened', null, 'Video aperto nella libreria privata');
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       const url = URL.createObjectURL(decrypted);
@@ -1800,7 +1842,6 @@ function App() {
       setOpeningVideoId(null);
     }
   }
-
   async function readMetadataForVideo(item) {
     const storagePath = metadataStoragePath(session.user.id, item.path);
     if (item.vaultMetadata) return item.vaultMetadata;
@@ -1975,14 +2016,19 @@ function App() {
       const tokenDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(shareToken)));
       const tokenHash = Array.from(tokenDigest, byte => byte.toString(16).padStart(2, '0')).join('');
       setShareStage('Lettura del video originale…');
-      let sourceBlob = shareItem.provider === 'google'
-        ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
-        : await b2Download(session, shareItem.path);
-      let plainVideo = sourceBlob;
-      if (shareItem.encrypted) {
-        if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
-        setShareStage('Decifratura locale del video…');
-        plainVideo = await decryptVideo(sourceBlob, vaultKey, shareItem.mime || 'video/mp4');
+      let sourceBlob = null;
+      let plainVideo = getCachedDecryptedVideo(shareItem);
+      if (!plainVideo) {
+        sourceBlob = shareItem.provider === 'google'
+          ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
+          : await b2Download(session, shareItem.path);
+        plainVideo = sourceBlob;
+        if (shareItem.encrypted) {
+          if (!vaultKey) throw new Error('Sblocca nuovamente Vault per creare il link.');
+          setShareStage('Decifratura locale del video…');
+          plainVideo = await decryptVideo(sourceBlob, vaultKey, shareItem.mime || 'video/mp4');
+          rememberDecryptedVideo(shareItem, plainVideo);
+        }
       }
       const shareKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
       setShareStage('Creazione della copia cifrata indipendente…');
@@ -2039,10 +2085,14 @@ function App() {
     setShareBusy(true);
     setError('');
     try {
-      const data = shareItem.provider === 'google'
-        ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
-        : await b2Download(session, shareItem.path);
-      const content = shareItem.encrypted ? await decryptVideo(data, vaultKey, shareItem.mime) : data;
+      let content = getCachedDecryptedVideo(shareItem);
+      if (!content) {
+        const data = shareItem.provider === 'google'
+          ? await googleDownload(session, shareItem.accountId, shareItem.fileId, shareItem.size)
+          : await b2Download(session, shareItem.path);
+        content = shareItem.encrypted ? await decryptVideo(data, vaultKey, shareItem.mime) : data;
+        if (shareItem.encrypted) rememberDecryptedVideo(shareItem, content);
+      }
       const filename = shareItem.displayName || getDisplayName(shareItem.name);
       setCopyFile(new File([content], filename, { type: shareItem.mime || content.type || 'video/mp4' }));
     } catch (e) {
@@ -2325,17 +2375,11 @@ function App() {
       'Vault controllerà l’impronta SHA-256 di ' + targets.length + ' video. Per Backblaze il contenuto cifrato verrà letto integralmente dal server; su Google verrà usato il checksum del provider se disponibile, altrimenti il file verrà letto dal server. La verifica può richiedere tempo e generare traffico di lettura, ma non modifica né scarica i video sul tuo dispositivo. Vuoi continuare?'
     );
     if (!confirmed) return;
-    if (automaticIntegrityTimerRef.current) {
-      window.clearTimeout(automaticIntegrityTimerRef.current);
-      automaticIntegrityTimerRef.current = null;
-    }
-
     setIntegrityChecking(true);
     setIntegrityProgress('Preparazione dei controlli…');
     setIntegrityResults([]);
     setError('');
     const results = [];
-    automaticIntegrityStartedRef.current = true;
     try {
       for (let index = 0; index < targets.length; index++) {
         const item = targets[index];
@@ -2576,92 +2620,9 @@ function App() {
   const formatDate = value => value ? new Date(value).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 
   useEffect(() => {
-    automaticIntegrityStartedRef.current = false;
     setDataUpdatedAt(null);
   }, [session?.user?.id, vaultKey]);
 
-  useEffect(() => {
-    if (!session?.user?.id || !vaultKey || loadedVaultKey !== vaultKey || incomingShare || !dataUpdatedAt || loadingVideos || !videos.length ||
-        uploading || rotationBusy || integrityChecking ||
-        trashActionId || renameBusy || openingVideoId || shareBusy || automaticIntegrityStartedRef.current) return;
-
-    const maxAgeMs = 30 * 24 * 60 * 60 * 1000;
-    const now = Date.now();
-    const dueItems = videos
-      .filter(item => {
-        const lastChecked = item.integrityLastCheckedAt ? new Date(item.integrityLastCheckedAt).getTime() : 0;
-        return !Number.isFinite(lastChecked) || lastChecked === 0 || now - lastChecked >= maxAgeMs;
-      })
-      .sort((a, b) => {
-        const aDate = a.integrityLastCheckedAt ? new Date(a.integrityLastCheckedAt).getTime() : 0;
-        const bDate = b.integrityLastCheckedAt ? new Date(b.integrityLastCheckedAt).getTime() : 0;
-        return aDate - bDate;
-      });
-    if (!dueItems.length) return;
-
-    const candidate = dueItems[0];
-    automaticIntegrityStartedRef.current = true;
-    let cancelled = false;
-    let started = false;
-    setIntegrityProgress('Controllo automatico in coda: ' + (candidate.displayName || getDisplayName(candidate.name)));
-    const timer = window.setTimeout(async () => {
-      started = true;
-      automaticIntegrityTimerRef.current = null;
-      if (cancelled) return;
-      setIntegrityChecking(true);
-      setIntegrityProgress('Controllo automatico: ' + (candidate.displayName || getDisplayName(candidate.name)));
-      try {
-        const checked = await verifyVideoIntegrity(candidate);
-        if (cancelled) return;
-        setVideos(current => current.map(video => video.id === candidate.id ? {
-          ...video,
-          vaultMetadata: checked.metadata,
-          encryptedMetadata: true,
-          integritySha256: checked.metadata.integritySha256 || '',
-          integritySize: Number(checked.metadata.integritySize || 0),
-          integrityLastStatus: checked.metadata.integrityLastStatus || 'pending',
-          integrityLastCheckedAt: checked.metadata.integrityLastCheckedAt || null,
-        } : video));
-        setIntegrityResults([checked.result]);
-        setIntegrityRunAt(new Date().toISOString());
-        setMessage(checked.result.status === 'mismatch'
-          ? 'Controllo automatico: rilevata un’anomalia in "' + checked.result.name + '". Consulta la Panoramica.'
-          : checked.result.status === 'baseline'
-            ? 'Controllo automatico: salvata la prima impronta di "' + checked.result.name + '".'
-            : 'Controllo automatico completato per "' + checked.result.name + '".');
-      } catch (checkError) {
-        if (!cancelled) {
-          setIntegrityResults([{
-            id: candidate.id,
-            name: candidate.displayName || getDisplayName(candidate.name),
-            provider: candidate.providerLabel,
-            status: 'error',
-            detail: checkError.message || 'Errore durante il controllo automatico.',
-            checkedAt: new Date().toISOString(),
-          }]);
-          setVideos(current => current.map(video => video.id === candidate.id
-            ? { ...video, integrityLastStatus: 'error' }
-            : video
-          ));
-          setError('Controllo automatico non completato: ' + (checkError.message || 'errore sconosciuto') + '. Puoi riprovare da Panoramica.');
-        }
-      } finally {
-        if (!cancelled) {
-          setIntegrityChecking(false);
-          setIntegrityProgress('');
-        }
-      }
-    }, 1200);
-    automaticIntegrityTimerRef.current = timer;
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-      if (automaticIntegrityTimerRef.current === timer) automaticIntegrityTimerRef.current = null;
-      if (!started) automaticIntegrityStartedRef.current = false;
-      if (started) setIntegrityChecking(false);
-      setIntegrityProgress('');
-    };
-  }, [session?.user?.id, vaultKey, loadingVideos, dataUpdatedAt, loadedVaultKey, incomingShare, openingVideoId, shareBusy, uploading, rotationBusy, integrityChecking, trashActionId, renameBusy]);
 
 
 
