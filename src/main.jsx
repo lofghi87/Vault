@@ -2679,7 +2679,7 @@ function App() {
       {message && <div className="vault-toast success" role="status"><Check size={17}/><span>{message}</span><button type="button" aria-label="Chiudi avviso" onClick={() => setMessage('')}><X size={16}/></button></div>}
       <header className="dash-header">
         <div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div>
-        <div className="header-right"><span className="secure-pill"><span className={'pulse-dot ' + (securityState === 'weak' ? 'pulse-dot-warning' : '')}/>{securityState === 'weak' ? 'DA VERIFICARE' : securityState === 'check' ? 'METADATI DA VERIFICARE' : securityState === 'unknown' ? 'ARCHIVIO IN ATTESA' : 'ARCHIVIO CIFRATO'}</span><button className="icon-btn settings-gear-btn" onClick={() => {setError('');setMessage('');setSettingsHubOpen(true);}} title="Impostazioni" aria-label="Apri impostazioni"><Settings size={19}/></button><button className="icon-btn" onClick={handleLogout} title="Esci" aria-label="Esci"><LogOut size={18}/></button></div>
+        <div className="header-right"><button className="icon-btn settings-gear-btn" onClick={() => {setError('');setMessage('');setSettingsHubOpen(true);}} title="Impostazioni" aria-label="Apri impostazioni"><Settings size={19}/></button><button className="icon-btn" onClick={handleLogout} title="Esci" aria-label="Esci"><LogOut size={18}/></button></div>
       </header>
       <nav className="vault-navigation" aria-label="Sezioni di Vault">
         <button type="button" className={'vault-nav-tab ' + (activeSection === 'gallery' ? 'active' : '')} onClick={() => setActiveSection('gallery')} aria-current={activeSection === 'gallery' ? 'page' : undefined}>
@@ -2795,8 +2795,7 @@ function App() {
           <article className="overview-card overview-security-card">
             <div className="overview-security-head">
               <div>
-                <span className="overview-eyebrow">CONTROLLO LOCALE DEI FILE</span>
-                <h2>Stato della sicurezza</h2>
+                <h2>Protezione</h2>
               </div>
               <span className={'security-level security-level-' + securityState}>
                 {securityState === 'good' ? 'BUONA' : securityState === 'weak' ? 'DEBOLE' : securityState === 'check' ? 'DA VERIFICARE' : 'NON DISPONIBILE'}
@@ -2822,8 +2821,7 @@ function App() {
             <section className="integrity-panel">
               <div className="integrity-panel-head">
                 <div>
-                  <span className="overview-eyebrow">CONTROLLO DEI CONTENUTI</span>
-                  <h3>Integrità dei video</h3>
+                  <h3>Integrità</h3>
                   <p>Controlla che i file archiviati non siano cambiati.</p>
                 </div>
                 <button
