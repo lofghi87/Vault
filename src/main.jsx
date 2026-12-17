@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
-import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash2, LogOut, Eye, EyeOff, Copy, Check, X, Play, Clock3, HardDrive, LoaderCircle, KeyRound, Mail, ArrowUpRight, ArrowLeft, AlertCircle, Pencil, Maximize2, Download, UserRound, Activity, Smartphone, Settings, RefreshCw } from 'lucide-react';
+import { LockKeyhole, ShieldCheck, ShieldAlert, UploadCloud, Film, Share2, Trash2, LogOut, Eye, EyeOff, Copy, Check, X, Play, Clock3, HardDrive, LoaderCircle, KeyRound, Mail, ArrowUpRight, ArrowLeft, AlertCircle, Pencil, Maximize2, Download, UserRound, Activity, Smartphone, Settings, RefreshCw, Sparkles, Monitor } from 'lucide-react';
 import './styles.css';
 import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from '../lib/video-crypto.js';
 import { putBlobWithProgress } from '../lib/b2-upload.js';
@@ -2688,6 +2688,9 @@ function App() {
         <button type="button" className={'vault-nav-tab ' + (activeSection === 'overview' ? 'active' : '')} onClick={() => setActiveSection('overview')} aria-current={activeSection === 'overview' ? 'page' : undefined}>
           <Activity size={17}/> Panoramica
         </button>
+        <button type="button" className={'vault-nav-tab ' + (activeSection === 'upscaler' ? 'active' : '')} onClick={() => setActiveSection('upscaler')} aria-current={activeSection === 'upscaler' ? 'page' : undefined}>
+          <Sparkles size={17}/> Upscaler
+        </button>
       </nav>
       {activeSection === 'gallery' ? (
         <section className="welcome">
@@ -2696,7 +2699,7 @@ function App() {
             <button className="upload-btn" type="button" onClick={openUploadDestination} disabled={integrityChecking || trashActionId !== ''}><UploadCloud size={18}/> Carica video</button>
           </div>
         </section>
-      ) : (
+      ) : activeSection === 'overview' ? (
         <section className="overview-intro">
           <div>
             <div className="eyebrow"><span className="pulse-dot"/> STATO DELLA CASSAFORTE</div>
@@ -2709,10 +2712,80 @@ function App() {
             Aggiorna dati
           </button>
         </section>
+      ) : (
+        <section className="upscaler-intro">
+          <div>
+            <div className="eyebrow"><span className="pulse-dot"/> STRUMENTI VIDEO</div>
+            <h1>Migliora i tuoi <span>video.</span></h1>
+            <p>Strumenti esterni per aumentare nitidezza e risoluzione prima di conservare i video in Vault.</p>
+          </div>
+        </section>
       )}
       <input ref={uploadInputRef} type="file" accept="video/*" multiple hidden onChange={handleUpload}/>
       {uploading && <div className="upload-progress"><LoaderCircle className="spin" size={17}/><div><b>Caricamento in corso</b><span>{progressName}</span></div></div>}
       {uploadDestinationOpen && <div className="modal-backdrop" onClick={() => setUploadDestinationOpen(false)}><div className="share-modal upload-destination-modal" onClick={event => event.stopPropagation()}><button className="modal-close" type="button" onClick={() => setUploadDestinationOpen(false)} aria-label="Chiudi"><X size={18}/></button><div className="modal-icon"><HardDrive size={21}/></div><div className="section-kicker">NUOVO CARICAMENTO</div><h2>Dove vuoi salvarlo?</h2><p>Scegli la destinazione per questo caricamento. Il video verrà cifrato sul dispositivo prima del trasferimento.</p><div className="upload-destination-options"><button className="upload-destination-option" type="button" disabled={integrityChecking || Boolean(trashActionId)} onClick={() => chooseUploadDestination('backblaze')}><span className="upload-destination-icon"><ShieldCheck size={20}/></span><span><b>Backblaze B2</b><small>Spazio personale Vault</small></span><ArrowUpRight size={17}/></button>{googleAccounts.map(account => <button className="upload-destination-option" type="button" key={account.id} disabled={account.status === 'error' || integrityChecking || Boolean(trashActionId)} onClick={() => chooseUploadDestination('google:' + account.id)}><span className="upload-destination-icon"><HardDrive size={20}/></span><span><b>Google Drive</b><small>{account.status === 'error' ? 'Account da ricollegare' : account.email}</small></span>{account.status === 'error' ? <AlertCircle size={17}/> : <ArrowUpRight size={17}/>}</button>)}</div>{googleAccounts.length === 0 && <button className="secondary-share-btn" type="button" onClick={() => {setUploadDestinationOpen(false);setStorageOpen(true);}}><HardDrive size={16}/> Collega Google Drive</button>}</div></div>}
+
+      {activeSection === 'upscaler' && (
+        <section className="upscaler-page" aria-label="Strumenti per migliorare i video">
+          <div className="upscaler-heading">
+            <div>
+              <span className="section-kicker">SCEGLI IN BASE AL DISPOSITIVO</span>
+              <h2>Quale usare?</h2>
+              <p>La qualità dipende anche dalla potenza del dispositivo: questi strumenti elaborano il video localmente, senza inviarlo ai loro server, secondo quanto dichiarano i rispettivi gestori.</p>
+            </div>
+          </div>
+          <div className="upscaler-grid">
+            <article className="upscaler-card upscaler-card-featured">
+              <div className="upscaler-card-top"><span className="upscaler-tag">QUALITÀ AI</span><span className="upscaler-device">Computer · iPad recente</span></div>
+              <div className="upscaler-card-icon"><Sparkles size={21}/></div>
+              <h3>Lumiave AI</h3>
+              <p className="upscaler-card-summary">La scelta da provare per prima quando vuoi spingere al massimo la nitidezza.</p>
+              <div className="upscaler-detail"><b>Elaborazione</b><span>Real-ESRGAN, modalità Max, ingrandimento 2× o 4× fino a 4K.</span></div>
+              <div className="upscaler-detail"><b>Dispositivo</b><span>Ideale su un computer recente. Su iPad prova prima l'anteprima con Safari aggiornato: la modalità Max richiede WebGPU e può essere lenta.</span></div>
+              <div className="upscaler-detail"><b>Limiti dichiarati</b><span>Gratuito, senza registrazione e senza limite di durata dichiarato. La velocità dipende dalla GPU.</span></div>
+              <a className="upscaler-open" href="https://www.tools.lumiave.com/ai-video-enhancer" target="_blank" rel="noopener noreferrer">Apri Lumiave <ArrowUpRight size={16}/></a>
+            </article>
+
+            <article className="upscaler-card">
+              <div className="upscaler-card-top"><span className="upscaler-tag">OPEN SOURCE</span><span className="upscaler-device">Computer</span></div>
+              <div className="upscaler-card-icon"><Monitor size={21}/></div>
+              <h3>Free AI Video Upscaler</h3>
+              <p className="upscaler-card-summary">Alternativa gratuita direttamente nel browser, senza account o filigrana.</p>
+              <div className="upscaler-detail"><b>Elaborazione</b><span>Super-risoluzione AI tramite WebGPU/WebGL, sul computer.</span></div>
+              <div className="upscaler-detail"><b>Dispositivo</b><span>Consigliato su PC o Mac con Chrome o Edge aggiornato e GPU compatibile.</span></div>
+              <div className="upscaler-detail"><b>Limiti dichiarati</b><span>Nessuna quota di minuti o numero di video dichiarata; i limiti pratici dipendono da memoria e potenza.</span></div>
+              <a className="upscaler-open" href="https://free.upscaler.video/" target="_blank" rel="noopener noreferrer">Apri Upscaler <ArrowUpRight size={16}/></a>
+            </article>
+
+            <article className="upscaler-card">
+              <div className="upscaler-card-top"><span className="upscaler-tag">PER IPHONE E IPAD</span><span className="upscaler-device">Anche smartphone</span></div>
+              <div className="upscaler-card-icon"><Smartphone size={21}/></div>
+              <h3>ToHD</h3>
+              <p className="upscaler-card-summary">L'opzione più pratica da provare su telefono o tablet, senza installare nulla.</p>
+              <div className="upscaler-detail"><b>Elaborazione</b><span>Upscaling locale WebSR, più leggero rispetto ai modelli AI cloud completi.</span></div>
+              <div className="upscaler-detail"><b>Dispositivo</b><span>iPhone, iPad, Mac e PC. Usa il browser aggiornato e lascia aperta la pagina.</span></div>
+              <div className="upscaler-detail"><b>Limiti dichiarati</b><span>1080p senza limite di durata quando il browser salva direttamente su disco; altrimenti fino a 10 minuti. 4K gratuito fino a 30 secondi.</span></div>
+              <a className="upscaler-open" href="https://tohd.video/" target="_blank" rel="noopener noreferrer">Apri ToHD <ArrowUpRight size={16}/></a>
+            </article>
+
+            <article className="upscaler-card">
+              <div className="upscaler-card-top"><span className="upscaler-tag">RESTAURO AVANZATO</span><span className="upscaler-device">App per computer</span></div>
+              <div className="upscaler-card-icon"><Monitor size={21}/></div>
+              <h3>FrameScale AI</h3>
+              <p className="upscaler-card-summary">La soluzione più completa per lavorare su video lunghi e combinare diversi interventi.</p>
+              <div className="upscaler-detail"><b>Elaborazione</b><span>Real-ESRGAN, riduzione rumore, stabilizzazione, ripristino volti e interpolazione dei fotogrammi.</span></div>
+              <div className="upscaler-detail"><b>Dispositivo</b><span>Programma gratuito per Windows, macOS e Linux; tutto viene elaborato sul computer.</span></div>
+              <div className="upscaler-detail"><b>Da sapere</b><span>Progetto open source ancora alla versione iniziale 0.1: alcune versioni sono meno testate.</span></div>
+              <a className="upscaler-open" href="https://github.com/seldin-puce/framescale" target="_blank" rel="noopener noreferrer">Vedi FrameScale <ArrowUpRight size={16}/></a>
+            </article>
+          </div>
+          <div className="upscaler-note">
+            <ShieldCheck size={17}/>
+            <p><b>Prima di caricare su Vault</b><span>Scarica il video elaborato e confrontalo con l'originale, soprattutto se contiene scritte o dettagli importanti. L'AI può inventare particolari che non erano presenti. Poi carica il risultato in Vault: la cifratura resta invariata.</span></p>
+          </div>
+          <p className="upscaler-privacy-note">I link aprono servizi esterni in una nuova scheda. Le indicazioni sulla privacy e sui limiti sono quelle pubblicate dai gestori e possono cambiare.</p>
+        </section>
+      )}
 
       {activeSection === 'overview' && (
         <section className="vault-overview" aria-label="Panoramica dello spazio e della sicurezza">
