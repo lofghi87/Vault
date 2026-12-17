@@ -2758,17 +2758,6 @@ function App() {
             </article>
 
             <article className="upscaler-card">
-              <div className="upscaler-card-top"><span className="upscaler-tag">PER IPHONE E IPAD</span><span className="upscaler-device">Anche smartphone</span></div>
-              <div className="upscaler-card-icon"><Smartphone size={21}/></div>
-              <h3>ToHD</h3>
-              <p className="upscaler-card-summary">L'opzione più pratica da provare su telefono o tablet, senza installare nulla.</p>
-              <div className="upscaler-detail"><b>Elaborazione</b><span>Upscaling locale WebSR, più leggero rispetto ai modelli AI cloud completi.</span></div>
-              <div className="upscaler-detail"><b>Dispositivo</b><span>iPhone, iPad, Mac e PC. Usa il browser aggiornato e lascia aperta la pagina.</span></div>
-              <div className="upscaler-detail"><b>Limiti dichiarati</b><span>1080p senza limite di durata quando il browser salva direttamente su disco; altrimenti fino a 10 minuti. 4K gratuito fino a 30 secondi.</span></div>
-              <a className="upscaler-open" href="https://tohd.video/" target="_blank" rel="noopener noreferrer">Apri ToHD <ArrowUpRight size={16}/></a>
-            </article>
-
-            <article className="upscaler-card">
               <div className="upscaler-card-top"><span className="upscaler-tag">RESTAURO AVANZATO</span><span className="upscaler-device">App per computer</span></div>
               <div className="upscaler-card-icon"><Monitor size={21}/></div>
               <h3>FrameScale AI</h3>
