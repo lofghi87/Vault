@@ -34,7 +34,32 @@
 .incoming-share-card h2{overflow-wrap:anywhere}
 .incoming-share-status{display:flex;align-items:center;gap:10px;margin-top:18px;color:#d5bd91;font-size:12px}
 .share-expiry-copy{margin:17px 0 0;color:#9297a0;font-size:11px;line-height:1.7}
-@media(max-width:650px){.incoming-share-page{padding:22px}.incoming-share-card{padding:24px}}
+.public-share-layout{grid-template-columns:minmax(0,620px);justify-content:center;gap:0;padding:42px 0}
+.public-share-card{width:min(100%,620px);padding:clamp(22px,4vw,36px);border-color:#51432c}
+.public-share-card h2{margin:13px 0 9px;overflow-wrap:anywhere}
+.public-share-card .card-sub{line-height:1.65}
+.public-share-timer{display:grid;justify-items:center;gap:7px;margin-top:22px;padding:17px 14px;border:1px solid #55462d;border-radius:12px;background:linear-gradient(145deg,#211b12,#111214);text-align:center}
+.public-share-timer-label{display:flex;align-items:center;gap:8px;color:#d8bc84;font-size:9px;font-weight:800;letter-spacing:.16em}
+.public-share-timer strong{color:#f2d89e;font:800 clamp(25px,6vw,34px) Manrope,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.06em}
+.public-share-timer span{color:#969ba4;font-size:10px;line-height:1.5}
+.public-share-timer.is-expired{border-color:#69433d;background:#211615}
+.public-share-timer.is-expired strong,.public-share-timer.is-expired .public-share-timer-label{color:#e4a79e}
+.public-share-error{display:flex;align-items:flex-start;gap:10px;margin-top:17px;padding:13px;border:1px solid #68433d;border-radius:10px;background:#251817;color:#e8b5ad;font-size:11px;line-height:1.6}
+.public-share-error svg{flex:0 0 auto;margin-top:1px}
+.public-share-card .incoming-share-status{padding:12px 0}
+.public-share-card .recipient-video-wrap{margin-top:20px;border:1px solid #373b42;border-radius:12px;background:#050607}
+.public-share-card .recipient-video-wrap video{width:100%;max-height:min(65vh,680px);background:#050607}
+.public-share-footer{display:flex;align-items:flex-start;gap:9px;margin-top:18px;color:#a6abb4;font-size:10px;line-height:1.65}
+.public-share-footer svg{flex:0 0 auto;margin-top:1px;color:#c5a36b}
+.public-share-footer span{display:block}
+.public-share-page .capture-warning{margin-top:9px;color:#737b86;line-height:1.55}
+.public-share-page .page-foot{padding-bottom:8px}
+@media(max-width:650px){
+  .incoming-share-page{padding:18px}
+  .incoming-share-card{padding:24px 19px}
+  .public-share-layout{padding:26px 0}
+  .public-share-card .recipient-video-wrap video{max-height:58vh}
+}
 
 
 /* Recipient protection notice and visible watermark */
