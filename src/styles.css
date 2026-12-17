@@ -770,3 +770,11 @@ button:disabled{filter:saturate(.6)}
   .video-card,.video-preview .thumb-play,.upload-btn,.share-btn,.video-actions .delete-btn{transition:none!important}
   .video-card:hover{transform:none}
 }
+
+/* Final layering and touch-target corrections for the polished layout. */
+.dash-header{z-index:4}
+.vault-navigation{z-index:3}
+.thumb-play{position:relative;z-index:1}
+@media(max-width:650px){
+  .library-head>div:first-child{display:grid;gap:7px}
+}
