@@ -723,7 +723,7 @@ function IncomingSharePage({ share, loading, videoUrl, error, expiresAt, onExpir
           <div className={'public-share-timer' + (expired ? ' is-expired' : '')}>
             <div className="public-share-timer-label"><Clock3 size={15}/>{expiry.permanent ? 'LINK PERMANENTE' : expired ? 'LINK SCADUTO' : 'TEMPO RIMANENTE'}</div>
             <strong>{expiry.permanent ? 'Fino alla revoca' : expired ? '00:00:00' : expiry.label}</strong>
-            <span>{expiry.permanent ? 'Il proprietario può revocare il link in qualsiasi momento.' : expired ? 'Questo video non è più disponibile tramite il collegamento.' : 'Il conto alla rovescia si aggiorna in tempo reale.'}</span>
+            <span>{expiry.permanent ? 'Il proprietario può revocare il link in qualsiasi momento.' : expired ? 'Questo video non è più disponibile tramite il collegamento.' : ''}</span>
           </div>
 
           {loading && (
