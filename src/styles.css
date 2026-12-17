@@ -778,3 +778,8 @@ button:disabled{filter:saturate(.6)}
 @media(max-width:650px){
   .library-head>div:first-child{display:grid;gap:7px}
 }
+
+
+/* Keep the vault unlock field visually clean while typing. */
+.auth-card .input-wrap:focus-within{border-color:#30343a;box-shadow:none}
+.auth-card .input-wrap input:focus-visible{outline:none}
