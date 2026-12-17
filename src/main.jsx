@@ -6,6 +6,7 @@ import './styles.css';
 import { encryptVideo, decryptVideo, decryptVideoFromRange, isVlt2Header } from '../lib/video-crypto.js';
 import { putBlobWithProgress } from '../lib/b2-upload.js';
 import { createVaultKeyCheck, verifyVaultKeyCheck, vaultKeyCheckPath } from '../lib/vault-key-check.js';
+import { getShareCountdown } from '../lib/share-view.js';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
 const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
@@ -676,6 +677,87 @@ function parseIncomingShare() {
   } catch { return null; }
 }
 
+function IncomingSharePage({ share, loading, videoUrl, error, expiresAt, onExpire }) {
+  const [now, setNow] = useState(() => Date.now());
+  const expiry = getShareCountdown(expiresAt, now);
+  const expiryHandled = useRef(false);
+
+  useEffect(() => {
+    if (expiry.permanent || expiry.expired) return undefined;
+    const interval = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(interval);
+  }, [expiry.permanent, expiry.expired]);
+
+  useEffect(() => {
+    if (expiry.expired && !expiryHandled.current) {
+      expiryHandled.current = true;
+      onExpire?.();
+    }
+  }, [expiry.expired, onExpire]);
+
+  useEffect(() => {
+    const previousTitle = document.title;
+    document.title = 'Video condiviso · Vault';
+    return () => { document.title = previousTitle; };
+  }, []);
+
+  const expired = expiry.expired || Boolean(error && /scaduto|revocato/i.test(error));
+  return (
+    <main className="auth-page incoming-share-page public-share-page">
+      <div className="auth-glow" />
+      <div className="auth-top">
+        <div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div>
+        <span className="top-note"><ShieldCheck size={14}/> Solo visualizzazione</span>
+      </div>
+      <section className="auth-layout public-share-layout">
+        <article className="auth-card incoming-share-card public-share-card">
+          <div className="card-lock"><Film size={22}/></div>
+          <div className="section-kicker">VIDEO CONDIVISO</div>
+          <h2>{share.name || 'Video condiviso'}</h2>
+          <p className="card-sub">Questo collegamento consente di visualizzare esclusivamente il video condiviso. Non dà accesso alla libreria privata di Vault.</p>
+
+          <div className={'public-share-timer' + (expired ? ' is-expired' : '')}>
+            <div className="public-share-timer-label"><Clock3 size={15}/>{expiry.permanent ? 'LINK PERMANENTE' : expired ? 'LINK SCADUTO' : 'TEMPO RIMANENTE'}</div>
+            <strong>{expiry.permanent ? 'Fino alla revoca' : expired ? '00:00:00' : expiry.label}</strong>
+            <span>{expiry.permanent ? 'Il proprietario può revocare il link in qualsiasi momento.' : expired ? 'Questo video non è più disponibile tramite il collegamento.' : 'Il conto alla rovescia si aggiorna in tempo reale.'}</span>
+          </div>
+
+          {loading && (
+            <div className="incoming-share-status"><LoaderCircle className="spin" size={17}/> Verifica del link e preparazione del video…</div>
+          )}
+          {error && !expired && (
+            <div className="public-share-error" role="alert"><AlertCircle size={16}/><span>{error}</span></div>
+          )}
+          {expired && (
+            <div className="public-share-error" role="status"><LockKeyhole size={16}/><span>Link scaduto o non più disponibile. Chiedi al proprietario di Vault un nuovo collegamento.</span></div>
+          )}
+          {videoUrl && !loading && !expired && (
+            <div className="recipient-video-wrap">
+              <video
+                src={videoUrl}
+                controls
+                playsInline
+                controlsList="nodownload noplaybackrate"
+                disablePictureInPicture
+                disableRemotePlayback
+                onContextMenu={event => event.preventDefault()}
+                aria-label={'Video condiviso: ' + (share.name || 'contenuto video')}
+              />
+              <div className="vault-watermark">VAULT · VIDEO CONDIVISO</div>
+            </div>
+          )}
+          <div className="public-share-footer">
+            <ShieldCheck size={14}/>
+            <span>Accesso limitato a questo singolo contenuto. Nessuna funzione di caricamento, modifica, eliminazione o consultazione degli altri video è disponibile in questa pagina.</span>
+          </div>
+          <div className="capture-warning">La visualizzazione è protetta dal link personale; nessun sistema web può impedire completamente registrazioni dello schermo o riprese esterne.</div>
+        </article>
+      </section>
+      <footer className="page-foot">VAULT <span>·</span> CONDIVISIONE PRIVATA</footer>
+    </main>
+  );
+}
+
 function App() {
   const [session, setSession] = useState(null);
   const [authReady, setAuthReady] = useState(false);
@@ -742,6 +824,11 @@ function App() {
   const [incomingShareVideoUrl, setIncomingShareVideoUrl] = useState('');
   const [incomingShareFile, setIncomingShareFile] = useState(null);
   const [incomingShareError, setIncomingShareError] = useState('');
+  const [incomingShareExpiresAt, setIncomingShareExpiresAt] = useState(() => incomingShare?.expiresAt ?? null);
+  const handleIncomingShareExpire = useCallback(() => {
+    setIncomingShareVideoUrl(current => { if (current) URL.revokeObjectURL(current); return ''; });
+    setIncomingShareFile(null);
+  }, []);
   const [thumbnails, setThumbnails] = useState({});
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountName, setAccountName] = useState(session?.user?.user_metadata?.display_name || '');
@@ -806,6 +893,10 @@ function App() {
   }, []);
 
   useEffect(() => {
+    if (incomingShare) {
+      setAuthReady(true);
+      return undefined;
+    }
     let active = true;
     supabase.auth.getSession().then(async ({ data }) => {
       const nextSession = data.session;
@@ -839,10 +930,10 @@ function App() {
       active = false;
       listener.subscription.unsubscribe();
     };
-  }, []);
+  }, [incomingShare]);
 
   useEffect(() => {
-    if (!incomingShare) return;
+    if (!incomingShare) return undefined;
     let active = true;
     let objectUrl = '';
     (async () => {
@@ -859,16 +950,33 @@ function App() {
           : await fetch(incomingShare.url, { cache: 'no-store' });
         if (!response.ok) {
           if ([400, 401, 403, 404, 410].includes(response.status)) throw new Error('Questo link è scaduto, è stato revocato o il video non è più disponibile.');
-          throw new Error('Non riesco a scaricare il video condiviso. Riprova tra poco.');
+          throw new Error('Non riesco a preparare il video condiviso. Riprova tra poco.');
         }
+
+        // For current token links, the API provides the authoritative expiry
+        // read from Supabase. The fragment is only a display fallback.
+        const serverExpiry = incomingShare.token ? response.headers.get('X-Vault-Share-Expires-At') : null;
+        const confirmedExpiry = serverExpiry !== null
+          ? (serverExpiry || null)
+          : (incomingShare.expiresAt ?? null);
+        if (active) setIncomingShareExpiresAt(confirmedExpiry);
+        if (confirmedExpiry && (!Number.isFinite(Date.parse(confirmedExpiry)) || Date.parse(confirmedExpiry) <= Date.now())) {
+          throw new Error('Questo link è scaduto o non è più disponibile.');
+        }
+
         const encrypted = await response.blob();
         const key = await crypto.subtle.importKey('raw', base64ToBytes(incomingShare.key), { name: 'AES-GCM' }, false, ['decrypt']);
         const decrypted = await decryptVideo(encrypted, key, incomingShare.mime);
+        if (confirmedExpiry && Date.parse(confirmedExpiry) <= Date.now()) {
+          throw new Error('Il tempo di validità del link è terminato.');
+        }
         const file = new File([decrypted], incomingShare.name, { type: incomingShare.mime });
         objectUrl = URL.createObjectURL(decrypted);
         if (active) {
           setIncomingShareFile(file);
           setIncomingShareVideoUrl(objectUrl);
+        } else {
+          URL.revokeObjectURL(objectUrl);
         }
       } catch (e) {
         if (active) setIncomingShareError(e.message || 'Link non valido o video non disponibile.');
@@ -881,7 +989,6 @@ function App() {
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [incomingShare]);
-
   const loadVideos = useCallback(async () => {
     if (!session?.user?.id || !vaultKey) return;
     setLoadingVideos(true);
@@ -2555,24 +2662,14 @@ function App() {
 
 
   if (incomingShare) return (
-    <main className="auth-page incoming-share-page">
-      <div className="auth-top"><div className="brand"><div className="brand-icon"><img src="/vault-logo.svg" alt=""/></div><span>VAULT</span></div></div>
-      <section className="auth-layout owner-login-layout">
-        <div className="auth-card">
-          <div className="section-kicker">ACCESSO ESCLUSIVO</div>
-          <h2>Vault</h2>
-          <p className="card-sub owner-access-copy">È consentito l’accesso solo al proprietario.</p>
-          <form onSubmit={handleAuth}>
-            <label>Email</label>
-            <div className="input-wrap"><Mail size={17}/><input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="La tua email" autoComplete="username" required /></div>
-            <label>Password</label>
-            <div className="input-wrap"><KeyRound size={17}/><input type={showPassword ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} placeholder="La tua password" autoComplete="current-password" required/><button className="eye-btn" type="button" onClick={() => setShowPassword(v => !v)} aria-label="Mostra password">{showPassword ? <EyeOff size={17}/> : <Eye size={17}/>}</button></div>
-            <button className="primary-btn auth-submit" disabled={authBusy}>{authBusy ? <LoaderCircle className="spin" size={18}/> : <>Accedi <ArrowUpRight size={17}/></>}</button>
-          </form>
-          <button className="text-btn forgot" onClick={handleReset}>Hai dimenticato la password?</button>
-        </div>
-      </section>
-    </main>
+    <IncomingSharePage
+      share={incomingShare}
+      loading={incomingShareLoading}
+      videoUrl={incomingShareVideoUrl}
+      error={incomingShareError}
+      expiresAt={incomingShareExpiresAt}
+      onExpire={handleIncomingShareExpire}
+    />
   );
 
   if (!authReady) return <div className="boot"><div className="vault-mark"><LockKeyhole size={25}/></div><LoaderCircle className="spin" size={20}/></div>;
