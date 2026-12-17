@@ -2620,7 +2620,6 @@ function App() {
   const formatDate = value => value ? new Date(value).toLocaleDateString('it-IT', { day: '2-digit', month: 'short', year: 'numeric' }) : '—';
 
   useEffect(() => {
-    automaticIntegrityStartedRef.current = false;
     setDataUpdatedAt(null);
   }, [session?.user?.id, vaultKey]);
 
